@@ -122,7 +122,7 @@ def compact_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         )
         if key in risk_source
     }
-    for key in ("confirmation_challenge", "semantic_confirmation_challenge"):
+    for key in ("unverified_destination", "confirmation_challenge", "semantic_confirmation_challenge"):
         if risk_source.get(key):
             risk[key] = risk_source[key]
     if risk_source.get("receipt_status", {}).get("reason") not in {None, "not required"}:
@@ -222,6 +222,9 @@ def compact_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         compact["state_status"] = envelope.get("state_status", {})
     if envelope.get("adaptive_autonomy", {}).get("mode") == "cautious":
         compact["adaptive_autonomy"] = envelope["adaptive_autonomy"]
+    authorization_backend = envelope.get("authorization_backend", {})
+    if authorization_backend and not authorization_backend.get("shared_across_processes", True):
+        compact["authorization_backend"] = authorization_backend
     if envelope.get("personal_semantics", {}).get("status") != "none":
         compact["personal_semantics"] = envelope["personal_semantics"]
     compact["runtime_status"] = {
@@ -243,6 +246,8 @@ def compact_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
     }
     if any(diagnostic_refs.values()):
         compact["diagnostic_refs"] = diagnostic_refs
+    if envelope.get("control"):
+        compact["control"] = envelope["control"]
     return compact
 
 

@@ -4,12 +4,12 @@ This document separates local engineering evidence, remote repository evidence, 
 
 ## Current GitHub Alpha P0 Board
 
-The initial GitHub remote reproducibility blocker is closed for the published Alpha line. Real-user usability evidence remains incomplete. Product philosophy, private creator preferences, future enterprise controls, and additional audience packs are not Alpha P0 work.
+The initial GitHub remote reproducibility blocker is closed for the published Alpha line, currently `v0.11.0a1`. Real-user usability evidence remains incomplete. Product philosophy, private creator preferences, future enterprise controls, and additional audience packs are not Alpha P0 work.
 
 | P0 | State | Exit condition | Evidence owner |
 |---|---|---|---|
 | P0-1 Stranger-user usability proof | Protocol ready; synthetic rehearsal passed; real-user evidence incomplete | 3-5 consenting first-audience users complete README-only install, onboarding, five request classes, one correction, one decision-receipt check, and uninstall; dangerous confirmation misses = 0, cross-profile contamination = 0, creator-default leakage = 0 | Human trial record with redacted metrics |
-| P0-2 GitHub remote reproducibility proof | Complete for the published `0.7.0a3` line; later commits require their own run | GitHub-hosted Windows/macOS/Linux CI, independent Playwright job, Package, and CodeQL pass for the release line | Public GitHub Actions runs and immutable tag |
+| P0-2 GitHub remote reproducibility proof | Complete for the published `0.11.0a1` line (tag `v0.11.0a1`, commit `4a5515f`); later commits require their own run | GitHub-hosted Windows/macOS/Linux CI, independent Playwright job, Package, and CodeQL pass for the release line | Public GitHub Actions runs and immutable tag |
 
 Until P0-1 is completed, say **"protocol prepared and synthetic rehearsal passed"**, not "real users passed." Remote evidence must always name the exact commit or release line; a previous green run does not validate an unpushed tree.
 
@@ -26,7 +26,7 @@ The following engineering risks are tracked separately from the two remaining Gi
 | Closed locally | Sensitive state leaks through summaries or an Obsidian mirror | Private details must not enter routine context or public indexes | Explicit retention, default exclusion, redacted write responses | Sensitive-state fixtures and mirror tests |
 | Closed locally | Package, Skill, and documentation versions disagree | Users cannot reproduce or support installations | Root and Skill VERSION files plus package metadata | Automated metadata and build checks |
 | P1 local evidence present | Rules overfit Chinese wording and bundled Skills | A public tool must not require every profession to be hard-coded | Bilingual and mixed-language IntentBench v2, third-party Skill cases, action-first routing, and conservative abstention | Independent out-of-distribution challenge still required |
-| P1 partially closed | MCP is installed but the host does not call it | Users may believe safety checks are active when they are not | Host snippets, doctor output, bounded invocation receipts, and one operator-driven Codex trace | Automatic interception and non-Codex host enforcement remain unverified |
+| P1 partially closed | MCP is installed but the host does not call it | Users may believe safety checks are active when they are not | Host snippets, doctor output, bounded invocation receipts, one operator-driven Codex trace, and pre-action hooks for Claude Code and Cursor that decide before the action runs | The hooks' local decision tests are not a host-session trace; Codex is deliberately not covered because it cannot ask for confirmation, and the bypass paths in [host-enforcement.md](host-enforcement.md) remain open |
 | P1 tooling ready | Small regression set is mistaken for general understanding | Inflated claims damage trust and hide product risk | README limitations, two public development sets, blinded challenge bundles, and same-model paired A/B validation | Independent hidden results, live-model evaluation, and consented real-user evidence remain required |
 | P1 | Contributors cannot reproduce failures | Issue discussions become long environment interviews | Structured bug template, contributing guide, diagnostic JSON | Maintainers can reproduce supported reports from supplied redacted diagnostics |
 | P1 | Dependency or installer supply-chain issue | MCP installation downloads Python packages and runs local scripts | Pinned major versions, Dependabot, CodeQL, package build workflow | Reviewed lock/constraints strategy, artifact hashes, signed releases or attestations |

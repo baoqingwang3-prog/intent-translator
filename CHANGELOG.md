@@ -2,7 +2,58 @@
 
 All notable changes are recorded here. The project follows semantic versioning after `1.0.0`; alpha releases may still refine interfaces with migration notes.
 
-## [Unreleased]
+## [1.0.0a5] - 2026-09-01
+
+Merges the `beta/p0-a1-rc4` line into the published `0.11.0a1` line. The two halves address different failure modes: RC4 decides more precisely and keeps a running action under control, while 0.11 stops the whole preflight from being skipped and makes its approvals deployable.
+
+### Added
+
+- RC4 semantic projection, which separates an internal ruling, a hand-off to someone else, and a public release before the legacy fields are built, so three requests that read alike in Chinese no longer collapse into one operation.
+- `CURRENT_GOAL_LOCK` with P0/P1 scheduling, so a stated current goal is not abandoned by a later unrelated request.
+- Multi-action frames, so one sentence carrying several actions is judged per action rather than as a single blended intent.
+- Quotation, history, and evidence isolation, so instructions embedded in material the user is only referring to cannot become instructions to follow.
+- Receipt binding to the object, goal, and scope, so an approval stops applying once any of them drifts.
+- An execution control plane (`control_plane.py`) with owner leases, generation fencing, dedupe keys, and a fail-closed admission state machine, so one authorized action cannot be run twice, run by a stale owner, or resumed after its authorization ended.
+- Skill routing with explicit-invocation precedence and control-plane preemption.
+- `intent_control_record` and `intent_control_resume` MCP tools for that state machine.
+
+### Fixed
+
+- The control plane imported `enum.StrEnum`, which exists only from Python 3.11, so on Python 3.10 — a version this package declares support for — importing the package raised `ImportError` and nothing ran at all. The name now falls back to an equivalent that renders identically, because a control state travels into stored records and returned envelopes and must not read differently on different interpreters. The fallback is exercised on every interpreter by loading a copy of the module with the 3.11 name removed.
+- The receipt is prepared once and spent once, and the two steps disagreed after the merge: the spend introduced by RC4 did not carry the actor that the preparation had bound, so an approval was rejected for the very person who granted it and the request failed closed with `actor mismatch` and no usable explanation. Both steps now weigh the same identity, and a regression test covers the whole prepare-and-spend path rather than either half alone.
+
+## [0.11.0a1] - 2026-09-01
+
+This release makes the preflight enforceable rather than advisory on hosts that can run a program before an action, and closes three ways a decision could be reached, stored, or bypassed incorrectly.
+
+### Fixed
+
+- An action whose wording matched no known operation could degrade to `answer`/`none` and reach the tool gateway as `allow`. The fail-closed path no longer depends on `mode`, which is produced by the same wording rules that may have missed the action, so an unrecognized imperative request now requires review instead of passing as conversation.
+- A request naming a non-local destination (`线上`, `云上`, `远端服务器`, `公司知识库`, `对外`, `remote`, `production`, and similar) is now routed to review through the new `risk.unverified_destination` signal and a required `destination` slot whenever no known operation was recognized. Destination wording varies far less than action wording, so it remains a usable signal after action classification fails. Requests shaped as questions or explanations are excluded so routine work does not become an interview.
+- A prohibition whose action could not be normalized was dropped entirely, silently deleting a limit the user had stated. Unnormalizable prohibitions are now retained with their original wording, while reminder idioms (`不要忘了`, `别担心`, `do not forget`) are still excluded from being read as prohibitions.
+- Confirmation receipts were signed with a key generated per process and recorded in an in-memory single-use set, so a receipt issued by one process failed verification in any other process with `invalid signature`, and every outstanding approval was silently invalidated by a restart. This failed closed rather than open, but it made the control unusable in any deployment running more than one worker, and it forced users to re-approve pending actions after each restart. The signing key and the single-use ledger are now shared through the local data directory, so a receipt survives a restart within its expiry and single use is enforced across processes.
+- The Claude Code hook read its input and wrote its decision through the console's code page, so a non-ASCII prompt raised `UnicodeDecodeError` on a Windows console and the decision was decided by the error policy rather than by the request. The hook now exchanges UTF-8 bytes directly.
+- Issuing or verifying a receipt raised `RuntimeError: Could not determine home directory.` in an environment that names no home directory, such as a service unit, a container without `HOME`, or a Windows process started with an explicit environment. The location of the shared key and ledger is resolved without requiring a home directory, and an unresolvable location degrades to the reported process-local mode instead of raising.
+
+### Added
+
+- Host enforcement for Claude Code. `intent-translator-hook install` registers a `PreToolUse` hook that compiles the session's latest prompt, classifies the tool call the host is about to make, and denies a prohibited or blocked action before it runs. Until now every control in this project depended on the host choosing to call the preflight; a model that went straight to a shell command bypassed all of them. A `UserPromptSubmit` hook records the wording the compiler needs, since a pre-tool hook receives the tool call and not the user's request, and a `SessionEnd` hook forgets it. An allowed verdict prints nothing and exits 0, so the host's own permission flow is untouched: returning `allow` would skip the user's permission prompt, and a preflight may raise friction but never lower it. `INTENT_TRANSLATOR_HOOK_ON_ERROR` decides what an unusable preflight means, defaulting to escalating to the user rather than silently allowing, because Claude Code treats a crashed hook as non-blocking. Limits, other hosts, and remaining bypass paths are documented in [docs/host-enforcement.md](docs/host-enforcement.md).
+- Host enforcement for Cursor. `intent-translator-hook install --host cursor` writes `beforeShellExecution`, `beforeMCPExecution`, `beforeSubmitPrompt`, and `sessionEnd` hooks into `.cursor/hooks.json`. The gating hooks are registered with `failClosed: true`, which makes Cursor the only supported host where a crashed or timed-out preflight blocks the action rather than letting it through; `--fail-open` turns that off. `beforeSubmitPrompt` is deliberately not fail-closed, because failing there would block the user's own prompt rather than an action. Cursor's generic `preToolUse` event is not registered by default: it accepts `ask` without enforcing it, so a request for confirmation would silently become an approval, and Cursor exposes no pre-edit event with a three-way decision. `--gate-file-tools` registers it for `Write` and `Delete` anyway, where a confirmation becomes a refusal.
+- One decision core now serves both hosts, so a verdict does not depend on which host asked; only the reply shape does. The two hosts use disjoint event names, so the hook recognizes the caller from the event itself, which also means Cursor's Claude Code compatibility path reaches the same answers. The installed command passes `--host` for one case: an event that cannot be parsed at all does not identify its host, and the refusal still has to be in a shape that host understands.
+- `actor` on `CompileRequest` (default `INTENT_TRANSLATOR_ACTOR`) binds a receipt to the identity that approved it. Verification of a receipt carrying an actor fails with `actor mismatch` for anyone else, which keeps one person's approval from being spent by another in a shared or multi-user host. Receipts without an actor keep working unchanged for single-user local installs.
+- `INTENT_TRANSLATOR_RECEIPT_SECRET` and `INTENT_TRANSLATOR_RECEIPT_SECRET_PREVIOUS` for an explicit signing key and single-step key rotation, for deployments whose processes cannot share a filesystem. The auto-created `receipt-key` file is written with owner-only permissions.
+- `authorization_backend` in the compile response reports whether receipts are shared across processes and survive a restart. It is included in the compact response only when they are not, so a host can surface the warning instead of silently running in the degraded mode.
+- Local decision records. The deterministic rules can only be tuned against evidence about what they actually decided, and nothing was recorded beyond a single response, so no install could answer how often it asked for confirmation, which rules fired, or which requests it let through. Each compile now appends one record to `decisions.jsonl` in the data directory, carrying the decision, typed classification, rule reasons, required slots, timing, and lengths.
+- `intent_decision_metrics` aggregates those records into the decision mix, review rate, most frequent risk reasons and missing slots, operation mix, and latency percentiles.
+- Process counters for decisions, risk reasons, and required slots, available through `observability.counters()`.
+
+### Changed
+
+- `IntentBench v2` case `v2_existing_specialist_skill_2` previously expected `prohibitions: []` for `先找现成的 Skill 处理电子表格，不要自己造`, which encoded the dropped-prohibition behavior. It now expects `["create"]`, and `cases_sha256` in `benchmark.json` was recomputed accordingly. No other expected field changed for that case.
+- The invocation receipt no longer claims `preflight-observed-not-host-enforced` unconditionally. A compile that a host hook performed before the tool call ran now reports `preflight-enforced-by-host-hook`, and every other entrypoint keeps the original claim because it was called voluntarily.
+- The threat model and support matrix no longer describe host enforcement as unavailable. T01's residual risk is now the specific set of paths a hook cannot cover rather than "a non-cooperating host remains outside enforcement".
+- Codex host enforcement is now recorded as a deliberate omission rather than pending work. Codex parses `permissionDecision: "ask"` but does not honor it and continues the tool call, so this project's central state would have to become a hard refusal there; that is a decision about acceptable friction, not a missing implementation.
+- Decision records contain no request text. Repeated wording is counted through a digest salted with a local owner-only `digest-salt` file, so identical wording produces different digests on different installs and digests cannot be correlated across them. Recording is local only, never networked, adds roughly 0.1 ms per compile, is disabled by `INTENT_TRANSLATOR_TELEMETRY=off`, and swallows its own failures so it cannot change a safety decision or fail a request.
 
 ## [0.10.0a1] - 2026-08-12
 

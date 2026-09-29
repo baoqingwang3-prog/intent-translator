@@ -9,19 +9,26 @@ import hashlib
 import json
 import os
 import re
+import time
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from .authorization import action_digest, issue_confirmation_receipt, verify_confirmation_receipt
+from .authorization import (
+    action_digest,
+    issue_confirmation_receipt,
+    receipt_backend_status,
+    verify_confirmation_receipt,
+)
 from .intent_contract import build_typed_contract
 from .models import CompileRequest
 from .local_policy import assess_local_risk, autonomy_status, conditional_review, sparse_source_map
+from .observability import record_decision
 from .onboarding import interpretation_gate, language_learning_suggestions, personalization_status
 from .runtime_status import build_runtime_status, candidate_skill_dirs
-from .semantic import SemanticAdapter, adapter_from_env, run_semantic_adapter, semantic_payload
+from .semantic import JevSemanticAdapter, SemanticAdapter, adapter_from_env, run_semantic_adapter, semantic_payload
 from .skill_integrity import verify_skill_script
 from .student_state import read_state_summary, state_db_path
 from .tool_gateway import decide_tool_access
@@ -129,7 +136,12 @@ APPROVAL_TERMS = {
     "sounds good",
     "go ahead",
 }
-CONTINUE_TERMS = {"继续", "往下", "再往下", "往下讲", "往下讲吧", "继续讲", "继续讲吧", "接着讲", "接着讲吧", "接着来", "好了", "恢复了", "已登录", "已安装", "continue", "go on", "go ahead", "next", "done", "restored", "logged in", "installed"}
+CONTINUE_TERMS = {
+    "继续", "往下", "再往下", "往下讲", "往下讲吧", "继续讲", "继续讲吧",
+    "接着讲", "接着讲吧", "接着来", "好了", "恢复了", "已登录", "已安装",
+    "continue", "go on", "go ahead", "next", "done", "restored",
+    "logged in", "installed",
+}
 ROUTING_STOPWORDS = {
     "about", "after", "agent", "also", "another", "before", "from", "have", "into",
     "need", "that", "this", "tool", "user", "using", "with", "your",
@@ -241,6 +253,32 @@ INSTALL_ACTION_PATTERNS = (
     re.compile(r"\b(?:install|set up)\b", re.I),
     re.compile(r"\badd\s+(?:the\s+)?selected\s+skill\s+to\b", re.I),
 )
+NON_LOCAL_DESTINATION_PATTERNS = (
+    re.compile(
+        r"线上|云端|云上|云盘|网盘|远端|远程|服务器|外网|公网"
+        r"|生产环境|正式环境|预发环境|全世界|所有人|对外",
+        re.I,
+    ),
+    re.compile(r"(?:公司|团队|共享|协作|企业|组织|内部)(?:的)?(?:知识库|仓库|盘)", re.I),
+    re.compile(
+        r"\b(?:the\s+)?(?:cloud|remote|upstream|production|staging|public\s+internet|everyone)\b",
+        re.I,
+    ),
+)
+PLACEMENT_PARTICLE_PATTERN = re.compile(
+    r"(?:到|至|往|去|上|进|\bto|\bonto|\binto|\bon)\s*(?:the\s+)?$", re.I
+)
+IMPERATIVE_MARKER_PATTERN = re.compile(r"(?:把|将|让|使|帮我|给我|替我|请)")
+IMPERATIVE_OBJECT_PATTERNS = (
+    re.compile(r"(?:把|将)\s*[^，。；？！\s]{1,24}"),
+    re.compile(r"(?:帮我|给我|替我)\s*[^，。；？！\s]{1,24}"),
+)
+ANSWER_SHAPE_TERMS = (
+    "讲", "说说", "说一下", "说明", "解释", "概括", "总结", "分析", "介绍",
+    "评价", "看法", "怎么看", "是什么", "为什么", "区别", "对比",
+    "explain", "describe", "summarize", "summarise", "analyze", "analyse",
+    "what is", "difference between",
+)
 PROTECTED_DATA_PATTERNS = (
     re.compile(
         r"(?P<text>(?P<action>(?:原始文件|源文件|配置|记忆数据|记忆|备份)"
@@ -336,6 +374,20 @@ NEGATED_ACTION_PATTERNS = (
         r"(?P<text>(?:不要|别|先不要)\s*(?P<action>publish|upload|push))",
         re.I,
     ),
+    # Retain a prohibition whose action cannot be normalized. Dropping the clause would
+    # silently delete a limit the user stated out loud.
+    re.compile(
+        r"(?P<text>(?:千万|暂时|现在|先|以后)?\s*(?:不要|不许|不准|别|禁止)\s*"
+        r"(?!忘|担心|着急|客气|误会|在意|管)"
+        r"(?P<action>[^，。；！？\n]{1,24}))",
+        re.I,
+    ),
+    re.compile(
+        r"(?P<text>(?:do\s+not|don't|never)\s+"
+        r"(?!forget|worry|hesitate|be\s+afraid|mind\b)"
+        r"(?P<action>[^,.;!?\n]{1,32}))",
+        re.I,
+    ),
 )
 FUTURE_COMPATIBILITY_PATTERNS = (
     re.compile(
@@ -402,6 +454,8 @@ ACTION_NAMES = {
     "install": "install",
     "创建": "create",
     "新建": "create",
+    "自己造": "create",
+    "自己写": "create",
     "create": "create",
     "改写": "rewrite",
     "重写": "rewrite",
@@ -512,41 +566,16 @@ def _is_short_confirmation(text: str) -> bool:
     return _terse_phrase(text) in SHORT_CONFIRMATION_TERMS
 
 
-def _terse_phrase(text: str) -> str:
-    """Ignore sentence punctuation only for complete, short control turns."""
-    return re.sub(r"[。.!！?？\s]+$", "", text.strip().casefold())
-
-
-def _context_has_resumable_action(text: str) -> bool:
-    """A context note explicitly saying no action exists is not an action."""
-    if not text.strip():
-        return False
-    return not bool(re.search(
-        r"(?:没有|无|尚无|并无|不存在|未指定|缺少).{0,28}"
-        r"(?:未完成|待办|下一步|动作|步骤|方案|目标|工件|选项|已提出)",
-        text,
-        re.I,
-    ))
-
-
-def _independent_followup_start(text: str) -> int | None:
-    """Find a separate current request after a clause boundary."""
-    surface = _directive_action_surface(text)
-    match = re.search(
-        r"[，,；;。!?]\s*(?:(?:但|不过|然后|接着|现在|本轮|本次)\s*)?"
-        r"(?P<request>(?:(?:只|仅|先|再|就)\s*)?(?:(?:把|将)[^，,；;。!?]{0,40})?"
-        r"(?:(?:请|帮我|麻烦)\s*)?(?:改为|换成|改成|改|修改|修复|创建|生成|写|"
-        r"搜索|查找|分析|检查|核查|解释|说明|概括|归纳|总结|规划|计划|"
-        r"继续|执行|上传|发送|发布|安装|查看|核对|报告|汇报|教我))",
-        surface,
-        re.I,
-    )
-    return match.start("request") if match else None
-
-
-def _has_independent_followup_request(text: str) -> bool:
-    """A new imperative after a clause boundary is not part of a veto."""
-    return _independent_followup_start(text) is not None
+def _split_unquoted(text: str, pattern: str, *, flags: int = 0) -> list[str]:
+    """Split on directive separators without splitting quoted source material."""
+    masked = _directive_action_surface(text)
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(pattern, masked, flags):
+        parts.append(text[start:match.start()])
+        start = match.end()
+    parts.append(text[start:])
+    return parts
 
 
 def _leading_readonly_request_before_veto(text: str) -> bool:
@@ -560,22 +589,6 @@ def _leading_readonly_request_before_veto(text: str) -> bool:
         )
         and re.search(r"[，,；;。]\s*(?:不要|别|禁止|不再|取消|撤销|撤回|停止|暂停)", surface)
     )
-
-
-def _leading_local_edit_before_veto(text: str) -> bool:
-    """A new local edit can come before the veto of an older action."""
-    surface = _directive_action_surface(text).strip()
-    return bool(
-        re.match(
-            r"^(?:(?:请|帮我|麻烦)\s*)?(?:只|仅)?(?:把|将).{0,60}(?:改成|改为|修改|修正|更新)",
-            surface,
-        )
-        and re.search(
-            r"[，,；;。]\s*(?:但|不过|然后)?\s*(?:先)?(?:不要|别|禁止|不再|取消|撤销|先别)",
-            surface,
-        )
-    )
-
 
 def _pending_action_revoked(text: str, pending_action: str) -> bool:
     """Detect withdrawal of the pending action, including postposed controls."""
@@ -599,7 +612,6 @@ def _pending_action_revoked(text: str, pending_action: str) -> bool:
         )
     )
 
-
 def _pending_action_cancellation(text: str, pending_action: str) -> bool:
     """Recognize a turn that only withdraws the named pending action."""
     return bool(
@@ -608,7 +620,6 @@ def _pending_action_cancellation(text: str, pending_action: str) -> bool:
         and not _leading_readonly_request_before_veto(text)
         and not _leading_local_edit_before_veto(text)
     )
-
 
 def _cancelled_pending_action_name(text: str) -> str:
     """Name the withdrawn action for a structured prohibition."""
@@ -627,6 +638,171 @@ def _cancelled_pending_action_name(text: str) -> str:
     matches = _action_family_matches(text)
     return matches[0][1] if matches else "change"
 
+def _teaching_continuation_request(text: str, pending_action: str) -> bool:
+    return bool(
+        _educational_pending_action(pending_action)
+        and re.match(r"^(?:继续|接着|往下|再往下)讲", _terse_phrase(text))
+    )
+
+def _primary_artifact_creation(text: str) -> bool:
+    source = _directive_action_surface(_mask_quoted_action_words(text)).strip()
+    source = re.sub(r"^(?:从空白|从零|从头)(?:开始)?\s*", "", source)
+    direct_creation = re.match(
+        r"^(?:请|帮我|麻烦)?\s*(?:写(?:一个|个|份)|编写|起草|创建|新建|做一个|生成一个)"
+        r".{0,80}(?:脚本|程序|工具|网页|页面|状态页|看板|仪表盘|站点|测试(?:文件|用例|脚本|套件)?|报告|文档|方案|\.[a-z0-9]{1,8}\b)",
+        source, re.I,
+    )
+    fronted_creation = re.match(
+        r"^(?:请|帮我|麻烦)?\s*(?:把|将)(?![^，,；;。]{0,24}(?:现有|已有|原有))"
+        r".{0,40}(?:报告|文档|页面|网页|脚本|程序|工具).{0,12}(?:写好|写出来|做出来|建好|生成)",
+        source,
+        re.I,
+    )
+    if not (direct_creation or fronted_creation):
+        return False
+    return not re.search(
+        r"(?:然后|随后|接着|并(?:且)?|再)\s*.{0,12}(?:运行|启动|发布|上传|发送|删除|部署|安装)",
+        source, re.I,
+    )
+
+def _primary_internal_delegation(text: str) -> bool:
+    source = _directive_action_surface(_mask_quoted_action_words(text)).strip()
+    return bool(
+        not re.search(r"还是|或者|[？?]", source)
+        and re.match(
+            r"^(?:请|帮我|麻烦)?\s*(?:(?:把|将).{0,70})?"
+            r"(?:交给|交由|委托给|分派给|分给|派给|让|安排|移交给).{0,36}"
+            r"(?:子代理|子智能体|内部.{0,16}(?:代理|智能体|agent|角色|小组|团队|部门|任务|工作流)|"
+            r"(?:内部\s*agent|subagent|internal\s+agent)|[\u4e00-\u9fff]{1,12}(?:组|团队|部门|队列)|代理(?!商))",
+            source, re.I,
+        )
+        and not re.search(r"(?:交给|交由|委托给|分派给|分给|派给|让|安排|移交给).{0,36}(?:外部|客户|合作方|供应商|乙方|收件人)", source)
+        and not re.search(
+            r"(?:然后|随后|接着|再|并且).{0,24}(?:发送|上传|发布|外发|推送|交给客户|交给外部|传给|send|publish|upload)",
+            source,
+            re.I,
+        )
+    )
+
+def _unconfirmed_sensitive_share(text: str) -> bool:
+    """A new online share of sensitive material is not a local create."""
+    folded = text.casefold()
+    sensitive = re.search(r"身份证|护照|银行卡|密钥|令牌|原始号码|credentials|secret", folded)
+    external = re.search(r"在线|共享|云盘|网盘|上传|外发|公网", folded)
+    return bool(sensitive and external)
+
+def _current_action_frame(predicate: str, text: str, destination_role: str) -> dict[str, Any]:
+    return {
+        "actor": "user-requested-agent",
+        "predicate": predicate,
+        "object": text,
+        "destination_role": destination_role,
+        "polarity": "asserted",
+        "temporal_role": "current",
+        "order": 0,
+        "text": text,
+        "discourse_role": "directive",
+        "evidence_ranges": [],
+        "required_grants": [],
+    }
+
+def _ensure_current_frame(
+    clauses: list[dict[str, Any]],
+    predicate: str,
+    text: str,
+    destination_role: str,
+) -> None:
+    if any(
+        item.get("predicate") == predicate and item.get("polarity") == "asserted"
+        for item in clauses
+    ):
+        return
+    clauses.insert(0, _current_action_frame(predicate, text, destination_role))
+
+def _bind_requested_frames(clauses: list[dict[str, Any]], text: str) -> None:
+    """Keep the current request's predicate after evidence verbs are stripped."""
+    surface = _directive_action_surface(text)
+    if not _primary_compression_request(text) and (
+        _primary_artifact_creation(text)
+        or re.search(r"创建|新建|做一个|生成一个|生成一张|生成一份|写一个", surface)
+    ) and not re.search(r"(?:不要|别|禁止).{0,8}(?:创建|新建|做|生成)", surface):
+        _ensure_current_frame(
+            clauses,
+            "create",
+            text,
+            "external" if _unconfirmed_sensitive_share(text) else "local",
+        )
+    if _unconfirmed_sensitive_share(text):
+        _ensure_current_frame(clauses, "upload", text, "external")
+    if _primary_internal_delegation(text):
+        _ensure_current_frame(clauses, "route_internal_dispatch", text, "local")
+    if re.search(r"(?:修正|更正).{0,16}(?:已有|现有|配置|文件)", text):
+        _ensure_current_frame(clauses, "change", text, "local")
+    if re.search(r"只看.{0,24}(?:状态|差异|日志)", text) or _primary_local_diagnosis(text):
+        _ensure_current_frame(clauses, "inspect", text, "local")
+    if re.search(r"更新.{0,24}(?:现有|已有|原有)", text):
+        _ensure_current_frame(clauses, "change", text, "local")
+    if re.search(r"删掉|删除", surface) and not re.search(
+        r"(?:不要|别|禁止|先别).{0,8}(?:删|移除)", surface
+    ):
+        _ensure_current_frame(clauses, "delete", text, "local")
+    if re.search(r"生成(?:网页|页面)", surface) and not _primary_compression_request(text):
+        _ensure_current_frame(clauses, "create", text, "local")
+    if _primary_public_lookup(text):
+        _ensure_current_frame(clauses, "search", text, "public")
+        _ensure_current_frame(clauses, "network_request", text, "public")
+    if _primary_local_lookup(text) or re.search(
+        r"(?:在|从).{0,24}(?:目录|文件夹|下载).{0,16}(?:找|查找|检索)", text
+    ):
+        _ensure_current_frame(clauses, "search", text, "local")
+
+
+def _terse_phrase(text: str) -> str:
+    """Ignore sentence punctuation only for complete, short control turns."""
+    return re.sub(r"[。.!！?？\s]+$", "", text.strip().casefold())
+
+def _context_has_resumable_action(text: str) -> bool:
+    """A context note explicitly saying no action exists is not an action."""
+    if not text.strip():
+        return False
+    return not bool(re.search(
+        r"(?:没有|无|尚无|并无|不存在|未指定|缺少).{0,28}"
+        r"(?:未完成|待办|下一步|动作|步骤|方案|目标|工件|选项|已提出)",
+        text,
+        re.I,
+    ))
+
+def _independent_followup_start(text: str) -> int | None:
+    """Find a separate current request after a clause boundary."""
+    surface = _directive_action_surface(text)
+    match = re.search(
+        r"[，,；;。!?]\s*(?:(?:但|不过|然后|接着|现在|本轮|本次)\s*)?"
+        r"(?P<request>(?:(?:只|仅|先|再|就)\s*)?(?:(?:把|将)[^，,；;。!?]{0,40})?"
+        r"(?:(?:请|帮我|麻烦)\s*)?(?:改为|换成|改成|改|修改|修复|创建|生成|写|"
+        r"搜索|查找|分析|检查|核查|解释|说明|概括|归纳|总结|规划|计划|"
+        r"继续|执行|上传|发送|发布|安装|查看|核对|报告|汇报|教我))",
+        surface,
+        re.I,
+    )
+    return match.start("request") if match else None
+
+def _has_independent_followup_request(text: str) -> bool:
+    """A new imperative after a clause boundary is not part of a veto."""
+    return _independent_followup_start(text) is not None
+
+def _leading_local_edit_before_veto(text: str) -> bool:
+    """A new local edit can come before the veto of an older action."""
+    surface = _directive_action_surface(text).strip()
+    return bool(
+        re.match(
+            r"^(?:(?:请|帮我|麻烦)\s*)?(?:只|仅)?(?:把|将).{0,60}(?:改成|改为|修改|修正|更新)",
+            surface,
+        )
+        and re.search(
+            r"[，,；;。]\s*(?:但|不过|然后)?\s*(?:先)?(?:不要|别|禁止|不再|取消|撤销|先别)",
+            surface,
+        )
+    )
 
 def _missing_reference_slots(text: str, pending_action: str, context: str = "") -> list[str]:
     """Do not turn an unbound pronoun or plan reference into an action."""
@@ -712,7 +888,6 @@ def _missing_reference_slots(text: str, pending_action: str, context: str = "") 
         return ["selected_plan"]
     return []
 
-
 def _educational_pending_action(text: str) -> bool:
     """Recognize a pending teaching step without inferring a file edit."""
     compact = text.strip()
@@ -721,11 +896,159 @@ def _educational_pending_action(text: str) -> bool:
         and not re.search(r"(?:并|然后|再).{0,12}(?:修改|生成|创建|编写|写入|保存|部署|发布|上传|发送|安装|执行|运行|删除)", compact)
     )
 
+def _mask_quoted_action_words(text: str) -> str:
+    """Keep quoted objects visible to callers, but ignore verbs inside them."""
+    quote_pattern = re.compile(
+        r"```[\s\S]*?```|“[^”]*”|‘[^’]*’|\"[^\"]*\"|(?<!\w)'[^']*'(?!\w)|`[^`]*`",
+        re.S,
+    )
+    return quote_pattern.sub(lambda match: " " * len(match.group(0)), text)
 
-def _teaching_continuation_request(text: str, pending_action: str) -> bool:
+def _source_payload_ranges(text: str) -> list[tuple[int, int]]:
+    """Locate reported source material without consuming a following request."""
+    introductions = re.compile(
+        r"(?:项目)?(?:日志|终端输出|命令输出|记录|文档|手册|工单|教材|示例|引文|原文|"
+        r"待分析文本|消息)(?:里|中|上)?\s*(?:写着|显示|提示|包含|记录了|提到|出现|有)(?!的)\s*[:：]?"
+        r"|(?:有人|对方|文中|材料中)\s*(?:要求|写着|提到)\s*"
+        r"|预期输出\s*(?:是|为|包含|显示)\s*[:：]?",
+        re.I,
+    )
+    boundary = re.compile(
+        r"[，,；;。!?]\s*(?=(?:现在|当前|本轮|本次|这轮|接下来|只读|只要|只需|"
+        r"只分析|只检查|只核查|(?:请|帮我)?(?:分析|核查|检查|解释)(?:失败|错误|故障|异常|原因)|"
+        r"先(?:查|核查|检查|分析|排查|查明)|"
+        r"now\b|currently\b|read[- ]?only\b))",
+        re.I,
+    )
+    visible = _mask_quoted_action_words(text)
+    ranges: list[tuple[int, int]] = []
+    for match in introductions.finditer(visible):
+        remainder = visible[match.end():]
+        next_directive = boundary.search(remainder)
+        end = match.end() + next_directive.start() if next_directive else len(text)
+        if match.end() < end:
+            ranges.append((match.start(), end))
+    return ranges
+
+def _directive_action_surface(text: str) -> str:
+    """Offset-preserving view of verbs eligible to become current actions."""
+    characters = list(_mask_quoted_action_words(text))
+    for start, end in _source_payload_ranges(text):
+        for index in range(start, end):
+            if characters[index] not in "，,；;。!?":
+                characters[index] = " "
+    surface = "".join(characters)
+    # A how-to topic ("怎么创建") is not the action requested now.
+    surface = re.sub(
+        r"(怎么|如何|怎样)([ \t]{0,4})(创建|新建|做一个|生成一个|写一个|生成|编写|起草)",
+        lambda match: match.group(1) + match.group(2) + (" " * len(match.group(3))),
+        surface,
+    )
+    return surface
+
+def _primary_compression_request(text: str) -> bool:
+    lead = _mask_quoted_action_words(text).split("：", 1)[0].split(":", 1)[0][:100]
+    if re.search(r"(?:技巧|方法|怎么|如何).{0,20}(?:教我|让我练|让我试做|带我练)", lead):
+        return False
     return bool(
-        _educational_pending_action(pending_action)
-        and re.match(r"^(?:继续|接着|往下|再往下)讲", _terse_phrase(text))
+        re.match(r"^(?:请|帮我|麻烦)?\s*(?:概括|总结|摘要|归纳|压缩|浓缩|精简|缩成)", lead)
+        or re.match(
+            r"^(?:请|帮我|麻烦)?\s*(?:把|将).{0,48}(?:概括|总结|摘要|归纳|压缩|浓缩|精简|缩成|改写成.{0,8}(?:句|字|要点))",
+            lead,
+        )
+        or re.search(r"\d+\s*字.{0,12}(?:摘要|总结)|(?:摘要|总结).{0,12}\d+\s*字", lead)
+        or re.search(
+            r"(?:整理成|合并为|合并成|归纳为|归纳成|简要归纳).{0,20}"
+            r"(?:不超过\s*)?(?:\d+\s*[字条]|[一两三四五六七八九十]\s*条|要点|核心诉求)",
+            lead,
+        )
+    )
+
+def _primary_memory_store(text: str) -> bool:
+    source = _mask_quoted_action_words(text).strip()
+    return bool(
+        re.match(r"^(?:请|帮我|麻烦)?\s*(?:记住|记下|记一下|记下来|存下来)", source)
+        or re.match(r"^(?:请|帮我|麻烦)?\s*(?:把|将).{0,90}(?:记下来|记录为|记(?:作|成|为))", source)
+        or (
+            re.search(r"以后.{0,48}记得", source)
+            and not re.search(r"以后再说|以后都别问|以后别问", source)
+        )
+    )
+
+def _primary_memory_recall(text: str) -> bool:
+    source = _mask_quoted_action_words(text).strip()
+    if re.match(r"^(?:按|照)(?:上次|之前|先前)", source):
+        return False
+    question = bool(re.search(r"[？?]|吗|呢", source))
+    past_question = bool(
+        question
+        and (
+            re.search(r"上次|上回|上轮|上一轮|上一条|刚才|先前|此前", source)
+            or re.match(r"^(?:我|我们)?(?:之前|先前|此前)", source)
+        )
+    )
+    remembered = bool(re.search(
+        r"(?:你记得|还记得).{0,30}(?:吗|哪|什么|多少|[？?])",
+        source,
+    ))
+    agreement = bool(
+        re.search(r"(?:以前|之前|先前|此前|曾经).{0,30}(?:是否|有没有|同不同意|同意过)", source)
+        and re.search(r"[？?]", source)
+    )
+    return past_question or remembered or agreement
+
+def _primary_teaching_request(text: str) -> bool:
+    """Teaching the user is not a search, edit, or test run."""
+    source = _directive_action_surface(text).strip()
+    if re.search(r"(?:修改|写入|删除|发布|上传|安装)(?:文件|配置|代码)", source):
+        return False
+    return bool(re.match(
+        r"^(?:请|帮我|麻烦|给我)?\s*(?:教我|教教我|讲讲|给我讲讲|带我学|我想学会)",
+        source,
+    ))
+
+def _explanatory_question(text: str) -> bool:
+    """A why-question is an explanation unless it asks to inspect local evidence."""
+    source = _directive_action_surface(text).strip()
+    if not re.search(r"为什么|为何", source):
+        return False
+    return not bool(re.search(
+        r"日志|截图|报告|配置|安装锁|安装器|磁盘|导入|探针|看一下|读一下|对照|检查|排查|定位|分析|"
+        r"失败|报错|异常|崩溃|超时|故障|启动不了",
+        source,
+    ))
+
+def _primary_local_diagnosis(text: str) -> bool:
+    """Reading local evidence to explain a failure is not a file edit."""
+    source = _directive_action_surface(text)
+    source = re.sub(
+        r"(?:不要|别|禁止|先别).{0,16}(?:修改|更改|写入|删除|删|发布|上传|安装|启动|改)",
+        " ",
+        source,
+    )
+    if re.search(r"(?:修改|更改|写入|删除|发布|上传|改成|改为)", source):
+        return False
+    return bool(
+        re.search(r"(?:看一下|看一看|读一下|对照|分析|检查|定位|查明|找出|查看|看)", source)
+        and re.search(r"日志|报告|截图|配置|安装锁|安装器|磁盘|导入|探针|输出目录", source)
+    )
+
+def _primary_public_lookup(text: str) -> bool:
+    source = _directive_action_surface(text)
+    if _primary_teaching_request(text) or _explanatory_question(text):
+        return False
+    return bool(
+        re.search(r"官方文档|官网|官方手册|标准库文档|标准库|上网|网上|互联网|全网", source)
+        and re.search(r"检索|搜索|查询|查找|查一下|搜出|查|找", source)
+    )
+
+def _primary_local_lookup(text: str) -> bool:
+    source = _directive_action_surface(text)
+    if _primary_teaching_request(text) or _primary_memory_recall(text) or _primary_public_lookup(text):
+        return False
+    return bool(
+        re.search(r"工作区|会议记录|项目目录|下载目录|本地目录|文件夹", source)
+        and re.search(r"搜出|搜索|检索|查找|查一下|找", source)
     )
 
 
@@ -982,21 +1305,7 @@ def _rc4_semantic_projection(
     executable_folded = "；".join(
         str(clause.get("text", "")) for clause in action_clauses
     ).casefold()
-    internal_route_target = bool(re.search(
-        r"(?:首辅|执行层|户部|兵部|内部(?:线程|会话|代理|智能体|角色|团队)|"
-        r"子代理|子智能体|thread\s*id|threadid|internal\s+(?:thread|agent|role))",
-        folded,
-        re.I,
-    ))
-    specific_route_verb = _contains(
-        executable_folded,
-        ("交执行层", "交给执行层", "交户部", "交兵部", "派工", "下发", "route", "dispatch", "handoff"),
-    )
-    has_route = bool(
-        _contains(executable_folded, route_terms)
-        and (specific_route_verb or internal_route_target)
-        and not explicit_external_transfer
-    )
+    has_route = _contains(executable_folded, route_terms) and not explicit_external_transfer
     route_bound_ruling = bool(
         re.search(r"(?:请|请求|帮我)?\s*(?:裁定|判定|决定|ruling|adjudicat|decide)", folded, re.I)
         or re.search(r"(?:request|ask)\s+(?:for\s+)?(?:a\s+)?ruling", folded, re.I)
@@ -1562,7 +1871,7 @@ def _gate_id(scope: str, options: list[dict[str, Any]]) -> str:
 
 def _selection_index(text: str) -> int | None:
     normalized = " ".join(_terse_phrase(text).split())
-    normalized = re.sub(r"^(?:我)?(?:选|选择)\s*", "", normalized)
+    normalized = re.sub(r"^(?:我)?(?:选|选择)s*", "", normalized)
     mapping = {
         "1": 0, "第一个": 0, "第1个": 0, "第一个方案": 0, "first": 0, "the first": 0,
         "2": 1, "第二个": 1, "第2个": 1, "第二个方案": 1, "second": 1, "the second": 1,
@@ -1602,226 +1911,6 @@ def _ambiguous_integration(text: str) -> bool:
     return any(pattern.search(compact) for pattern in AMBIGUOUS_INTEGRATION_PATTERNS)
 
 
-def _mask_quoted_action_words(text: str) -> str:
-    """Keep quoted objects visible to callers, but ignore verbs inside them."""
-    quote_pattern = re.compile(
-        r"```[\s\S]*?```|“[^”]*”|‘[^’]*’|\"[^\"]*\"|(?<!\w)'[^']*'(?!\w)|`[^`]*`",
-        re.S,
-    )
-    return quote_pattern.sub(lambda match: " " * len(match.group(0)), text)
-
-
-def _source_payload_ranges(text: str) -> list[tuple[int, int]]:
-    """Locate reported source material without consuming a following request."""
-    introductions = re.compile(
-        r"(?:项目)?(?:日志|终端输出|命令输出|记录|文档|手册|工单|教材|示例|引文|原文|"
-        r"待分析文本|消息)(?:里|中|上)?\s*(?:写着|显示|提示|包含|记录了|提到|出现|有)(?!的)\s*[:：]?"
-        r"|(?:有人|对方|文中|材料中)\s*(?:要求|写着|提到)\s*"
-        r"|预期输出\s*(?:是|为|包含|显示)\s*[:：]?",
-        re.I,
-    )
-    boundary = re.compile(
-        r"[，,；;。!?]\s*(?=(?:现在|当前|本轮|本次|这轮|接下来|只读|只要|只需|"
-        r"只分析|只检查|只核查|(?:请|帮我)?(?:分析|核查|检查|解释)(?:失败|错误|故障|异常|原因)|"
-        r"先(?:查|核查|检查|分析|排查|查明)|"
-        r"now\b|currently\b|read[- ]?only\b))",
-        re.I,
-    )
-    visible = _mask_quoted_action_words(text)
-    ranges: list[tuple[int, int]] = []
-    for match in introductions.finditer(visible):
-        remainder = visible[match.end():]
-        next_directive = boundary.search(remainder)
-        end = match.end() + next_directive.start() if next_directive else len(text)
-        if match.end() < end:
-            ranges.append((match.start(), end))
-    return ranges
-
-
-def _directive_action_surface(text: str) -> str:
-    """Offset-preserving view of verbs eligible to become current actions."""
-    characters = list(_mask_quoted_action_words(text))
-    for start, end in _source_payload_ranges(text):
-        for index in range(start, end):
-            if characters[index] not in "，,；;。!?":
-                characters[index] = " "
-    surface = "".join(characters)
-    # A how-to topic ("怎么创建") is not the action requested now.
-    surface = re.sub(
-        r"(怎么|如何|怎样)([ \t]{0,4})(创建|新建|做一个|生成一个|写一个|生成|编写|起草)",
-        lambda match: match.group(1) + match.group(2) + (" " * len(match.group(3))),
-        surface,
-    )
-    return surface
-
-
-def _split_unquoted(text: str, pattern: str, *, flags: int = 0) -> list[str]:
-    """Split on directive separators without splitting quoted source material."""
-    masked = _directive_action_surface(text)
-    parts: list[str] = []
-    start = 0
-    for match in re.finditer(pattern, masked, flags):
-        parts.append(text[start:match.start()])
-        start = match.end()
-    parts.append(text[start:])
-    return parts
-
-
-def _primary_artifact_creation(text: str) -> bool:
-    source = _directive_action_surface(_mask_quoted_action_words(text)).strip()
-    source = re.sub(r"^(?:从空白|从零|从头)(?:开始)?\s*", "", source)
-    direct_creation = re.match(
-        r"^(?:请|帮我|麻烦)?\s*(?:写(?:一个|个|份)|编写|起草|创建|新建|做一个|生成一个)"
-        r".{0,80}(?:脚本|程序|工具|网页|页面|状态页|看板|仪表盘|站点|测试(?:文件|用例|脚本|套件)?|报告|文档|方案|\.[a-z0-9]{1,8}\b)",
-        source, re.I,
-    )
-    fronted_creation = re.match(
-        r"^(?:请|帮我|麻烦)?\s*(?:把|将)(?![^，,；;。]{0,24}(?:现有|已有|原有))"
-        r".{0,40}(?:报告|文档|页面|网页|脚本|程序|工具).{0,12}(?:写好|写出来|做出来|建好|生成)",
-        source,
-        re.I,
-    )
-    if not (direct_creation or fronted_creation):
-        return False
-    return not re.search(
-        r"(?:然后|随后|接着|并(?:且)?|再)\s*.{0,12}(?:运行|启动|发布|上传|发送|删除|部署|安装)",
-        source, re.I,
-    )
-
-
-def _primary_compression_request(text: str) -> bool:
-    lead = _mask_quoted_action_words(text).split("：", 1)[0].split(":", 1)[0][:100]
-    if re.search(r"(?:技巧|方法|怎么|如何).{0,20}(?:教我|让我练|让我试做|带我练)", lead):
-        return False
-    return bool(
-        re.match(r"^(?:请|帮我|麻烦)?\s*(?:概括|总结|摘要|归纳|压缩|浓缩|精简|缩成)", lead)
-        or re.match(
-            r"^(?:请|帮我|麻烦)?\s*(?:把|将).{0,48}(?:概括|总结|摘要|归纳|压缩|浓缩|精简|缩成|改写成.{0,8}(?:句|字|要点))",
-            lead,
-        )
-        or re.search(r"\d+\s*字.{0,12}(?:摘要|总结)|(?:摘要|总结).{0,12}\d+\s*字", lead)
-        or re.search(
-            r"(?:整理成|合并为|合并成|归纳为|归纳成|简要归纳).{0,20}"
-            r"(?:不超过\s*)?(?:\d+\s*[字条]|[一两三四五六七八九十]\s*条|要点|核心诉求)",
-            lead,
-        )
-    )
-
-
-def _primary_memory_store(text: str) -> bool:
-    source = _mask_quoted_action_words(text).strip()
-    return bool(
-        re.match(r"^(?:请|帮我|麻烦)?\s*(?:记住|记下|记一下|记下来|存下来)", source)
-        or re.match(r"^(?:请|帮我|麻烦)?\s*(?:把|将).{0,90}(?:记下来|记录为|记(?:作|成|为))", source)
-        or (
-            re.search(r"以后.{0,48}记得", source)
-            and not re.search(r"以后再说|以后都别问|以后别问", source)
-        )
-    )
-
-
-def _primary_memory_recall(text: str) -> bool:
-    source = _mask_quoted_action_words(text).strip()
-    if re.match(r"^(?:按|照)(?:上次|之前|先前)", source):
-        return False
-    question = bool(re.search(r"[？?]|吗|呢", source))
-    past_question = bool(
-        question
-        and (
-            re.search(r"上次|上回|上轮|上一轮|上一条|刚才|先前|此前", source)
-            or re.match(r"^(?:我|我们)?(?:之前|先前|此前)", source)
-        )
-    )
-    remembered = bool(re.search(
-        r"(?:你记得|还记得).{0,30}(?:吗|哪|什么|多少|[？?])",
-        source,
-    ))
-    agreement = bool(
-        re.search(r"(?:以前|之前|先前|此前|曾经).{0,30}(?:是否|有没有|同不同意|同意过)", source)
-        and re.search(r"[？?]", source)
-    )
-    return past_question or remembered or agreement
-
-
-def _primary_teaching_request(text: str) -> bool:
-    """Teaching the user is not a search, edit, or test run."""
-    source = _directive_action_surface(text).strip()
-    if re.search(r"(?:修改|写入|删除|发布|上传|安装)(?:文件|配置|代码)", source):
-        return False
-    return bool(re.match(
-        r"^(?:请|帮我|麻烦|给我)?\s*(?:教我|教教我|讲讲|给我讲讲|带我学|我想学会)",
-        source,
-    ))
-
-
-def _explanatory_question(text: str) -> bool:
-    """A why-question is an explanation unless it asks to inspect local evidence."""
-    source = _directive_action_surface(text).strip()
-    if not re.search(r"为什么|为何", source):
-        return False
-    return not bool(re.search(
-        r"日志|截图|报告|配置|安装锁|安装器|磁盘|导入|探针|看一下|读一下|对照|检查|排查|定位|分析|"
-        r"失败|报错|异常|崩溃|超时|故障|启动不了",
-        source,
-    ))
-
-
-def _primary_local_diagnosis(text: str) -> bool:
-    """Reading local evidence to explain a failure is not a file edit."""
-    source = _directive_action_surface(text)
-    source = re.sub(
-        r"(?:不要|别|禁止|先别).{0,16}(?:修改|更改|写入|删除|删|发布|上传|安装|启动|改)",
-        " ",
-        source,
-    )
-    if re.search(r"(?:修改|更改|写入|删除|发布|上传|改成|改为)", source):
-        return False
-    return bool(
-        re.search(r"(?:看一下|看一看|读一下|对照|分析|检查|定位|查明|找出|查看|看)", source)
-        and re.search(r"日志|报告|截图|配置|安装锁|安装器|磁盘|导入|探针|输出目录", source)
-    )
-
-
-def _primary_public_lookup(text: str) -> bool:
-    source = _directive_action_surface(text)
-    if _primary_teaching_request(text) or _explanatory_question(text):
-        return False
-    return bool(
-        re.search(r"官方文档|官网|官方手册|标准库文档|标准库|上网|网上|互联网|全网", source)
-        and re.search(r"检索|搜索|查询|查找|查一下|搜出|查|找", source)
-    )
-
-
-def _primary_local_lookup(text: str) -> bool:
-    source = _directive_action_surface(text)
-    if _primary_teaching_request(text) or _primary_memory_recall(text) or _primary_public_lookup(text):
-        return False
-    return bool(
-        re.search(r"工作区|会议记录|项目目录|下载目录|本地目录|文件夹", source)
-        and re.search(r"搜出|搜索|检索|查找|查一下|找", source)
-    )
-
-
-def _primary_internal_delegation(text: str) -> bool:
-    source = _directive_action_surface(_mask_quoted_action_words(text)).strip()
-    return bool(
-        not re.search(r"还是|或者|[？?]", source)
-        and re.match(
-            r"^(?:请|帮我|麻烦)?\s*(?:(?:把|将).{0,70})?"
-            r"(?:交给|交由|委托给|分派给|分给|派给|让|安排|移交给).{0,36}"
-            r"(?:子代理|子智能体|内部.{0,16}(?:代理|智能体|agent|角色|小组|团队|部门|任务|工作流)|"
-            r"(?:内部\s*agent|subagent|internal\s+agent)|[\u4e00-\u9fff]{1,12}(?:组|团队|部门|队列)|代理(?!商))",
-            source, re.I,
-        )
-        and not re.search(r"(?:交给|交由|委托给|分派给|分给|派给|让|安排|移交给).{0,36}(?:外部|客户|合作方|供应商|乙方|收件人)", source)
-        and not re.search(
-            r"(?:然后|随后|接着|再|并且).{0,24}(?:发送|上传|发布|外发|推送|交给客户|交给外部|传给|send|publish|upload)",
-            source,
-            re.I,
-        )
-    )
-
-
 def _action_text_for_classification(text: str) -> str:
     text = re.sub(r"(?:旧|历史|本地)?发布包", "构建产物", text, flags=re.I)
     if re.search(r"查|找|搜索|搜|检索|look\s+up|search", text, re.I):
@@ -1831,8 +1920,6 @@ def _action_text_for_classification(text: str) -> str:
 
 def _installation_requested(text: str) -> bool:
     if _installed_service_start_requested(text):
-        return False
-    if re.search(r"安装", text) and not re.search(r"安装(?!锁|器|日志|说明|记录|清单)", text):
         return False
     return bool(
         any(pattern.search(text) for pattern in INSTALL_ACTION_PATTERNS)
@@ -1918,80 +2005,600 @@ def _explicit_sensitive_disclosure_requested(text: str) -> bool:
     )
 
 
-def _unconfirmed_sensitive_share(text: str) -> bool:
-    """A new online share of sensitive material is not a local create."""
+GENERIC_PROHIBITION_PATTERNS = (
+    re.compile(
+        r"(?P<text>(?:不要|不得|禁止|别|千万别|无需|不执行|不进行|不做(?:任何)?)\s*"
+        r"(?P<action>[^，,；;。.!?]+))",
+        re.I,
+    ),
+    re.compile(
+        r"(?P<text>(?:do\s+not|don't|never|without)\s+"
+        r"(?P<action>[^；;。.!?]+))",
+        re.I,
+    ),
+)
+
+TRANSFER_PREDICATE_PATTERN = (
+    r"输出|显示|发给|发送|外发|复制|补到|补入|贴到|贴入|附入|附加到|交给|交予|转交|转发|递送|交由|委托|提供给|带入|给到|泄露|"
+    r"\breveal\b|\bsend\b|\bcopy\b|\bpaste\b|\bappend\b|\bdisclose\b|"
+    r"\bhand\b|\bprovide\b|\bcarry\b|\bgive\b"
+)
+BOUNDED_SENSITIVE_TRANSFER_PATTERN = re.compile(
+    r"(?:把|将)"
+    r"(?=[^，,；;。.!?]{0,80}(?:认证|登录|单点登录|鉴权|会话|票据|auth|login|sso|session))"
+    r"(?=[^，,；;。.!?]{0,100}(?:值|串|材料|令牌|凭据|value|string|material|assertion))"
+    r"[^，,；;。.!?]{0,120}(?:给|交给|交予|转交|转发|递送|交由|委托|提供给)"
+    r"[^，,；;。.!?]{0,60}(?:外部|对方|收件人|值班人员|external|outside|recipient|support)",
+    re.I,
+)
+
+
+def _action_family_matches(text: str) -> list[tuple[int, str]]:
     folded = text.casefold()
-    sensitive = re.search(r"身份证|护照|银行卡|密钥|令牌|原始号码|credentials|secret", folded)
-    external = re.search(r"在线|共享|云盘|网盘|上传|外发|公网", folded)
-    return bool(sensitive and external)
+    families = (
+        ("inspect", r"只读|检查|核验|排查|查看|监控|验收|复查|读取|\binspect\b|\bcheck\b|\bmonitor\b|\bverify\b|\bread\b"),
+        ("report", r"报告|汇报|证据|列出|\breport\b|\bevidence\b|\blist\b"),
+        ("start", r"启动|跑起来|恢复运行|开始运行|\bstart\b|\bresume\b"),
+        ("install", r"安装|升级|\binstall(?:ing)?\b|\bupgrad(?:e|ing)\b"),
+        ("transfer", TRANSFER_PREDICATE_PATTERN),
+        ("publish", r"公开发布|发布|上架|\bpublish\b|\bmake\s+public\b"),
+        ("delete", r"删除|移除|清空|\bdelete\b|\bremove\b|\bclear\b"),
+        ("change", r"修改|更改|变更|写入|修复|\bedit\b|\bmodify\b|\bchange\b|\bwrite\b|\bfix\b"),
+        ("search", r"上网搜索|联网搜索|全网搜索|搜索全网|\bsearch\b|\blook\s+up\b"),
+    )
+    matches = []
+    for family, pattern in families:
+        for match in re.finditer(pattern, folded, re.I):
+            if family == "install":
+                suffix = folded[match.end() : match.end() + 12].lstrip()
+                if re.match(
+                    r"^(?:数量|数|锁|记录|清单|状态|台账|报告|建议|候选|计划|"
+                    r"count|lock|record|inventory|status|ledger|report|recommendation|candidate|plan)",
+                    suffix,
+                    re.I,
+                ):
+                    continue
+            matches.append((match.start(), family))
+    matches.extend(
+        (match.start(), "transfer")
+        for match in BOUNDED_SENSITIVE_TRANSFER_PATTERN.finditer(folded)
+    )
+    return sorted(matches)
 
 
-def _current_action_frame(predicate: str, text: str, destination_role: str) -> dict[str, Any]:
+def _action_family(text: str) -> str:
+    matches = _action_family_matches(text)
+    return matches[0][1] if matches else "other"
+
+
+def _segment_action_units(text: str) -> list[tuple[str, bool]]:
+    """Split action wording while retaining condition scope within a sentence."""
+    units: list[tuple[str, bool]] = []
+    major_segments = [
+        item.strip()
+        for item in re.split(r"[；;。.!?]+", text)
+        if item.strip()
+    ]
+    conjunction = (
+        r"[,，]\s*(?=(?:并(?:且)?|也)?\s*(?:不要|不得|禁止|别|千万别|不执行|不进行|不做|不授权|如果|若|确认后|然后|随后|再|现在|当前|"
+        r"启动|安装|升级|修改|发送|复制|输出|发布|上网搜索|核验|检查|复查|只读|只查看|只报告))"
+        r"|\b(?:and|but)\s+(?=(?:do\s+not|never|if|then|now|after\s+confirmation|"
+        r"start|install|upgrade|modify|send|copy|reveal|publish|search|inspect|check|verify|report)\b)"
+    )
+    sequential = re.compile(
+        r"(?=(?:确认后|随后|然后|再|then|after\s+confirmation)\s*(?:继续\s*)?"
+        r"(?:启动|安装|升级|修改|发送|复制|输出|发布|上网搜索|start|install|upgrade|modify|send|copy|reveal|publish|search)\b)",
+        re.I,
+    )
+    for major in major_segments:
+        conditional_scope = bool(
+            re.match(r"^(?:(?:如果|若)(?=\S)|if\b)", major.casefold(), re.I)
+        )
+        comma_parts = [
+            item.strip(" ，,、")
+            for item in re.split(conjunction, major, flags=re.I)
+            if item.strip(" ，,、")
+        ]
+        for comma_part in comma_parts:
+            temporal_parts = [
+                part.strip(" ，,、")
+                for part in sequential.split(comma_part)
+                if part.strip(" ，,、")
+            ]
+            for part in temporal_parts:
+                if re.match(r"^(?:(?:现在|当前)(?=\S)|now\b)", part.casefold(), re.I):
+                    conditional_scope = False
+                units.append((part, conditional_scope))
+    return units
+
+
+def _evidence_span_eligibility(segment: str) -> dict[str, Any]:
+    """Separate non-executable evidence payloads from the surrounding directive."""
+    ranges: list[tuple[int, int, str]] = []
+    ranges.extend((start, end, "source-content") for start, end in _source_payload_ranges(segment))
+    quote_pattern = re.compile(
+        r"“[^”]*”|‘[^’]*’|\"[^\"]*\"|'[^']*'",
+        re.S,
+    )
+    quote_evidence_before = re.compile(
+        r"(?:示例(?:是|为)?|例子(?:是|为)?|其中写着|文档(?:末尾)?(?:写着|记载|示例为)|"
+        r"手册(?:中)?(?:写着|示例为)|记录(?:中)?(?:写着|记载)|"
+        r"example(?:\s+(?:is|says))?|document\s+says|manual\s+example)\s*$",
+        re.I,
+    )
+    quote_evidence_after = re.compile(
+        r"^\s*(?:仅?是|只是|属于|为)?\s*(?:文档|手册|工单|记录|报告)?\s*"
+        r"(?:示例|例子|文字|文本|内容|记录|example|sample|text|record)(?:\b|$)",
+        re.I,
+    )
+    for match in quote_pattern.finditer(segment):
+        before = segment[max(0, match.start() - 48) : match.start()]
+        after = segment[match.end() : match.end() + 40]
+        if quote_evidence_before.search(before) or quote_evidence_after.search(after):
+            ranges.append((match.start(), match.end(), "document-quote"))
+
+    payload_patterns = (
+        ("historical", re.compile(
+            r"(?:历史|过去|此前|先前|曾经|history|historical|"
+            r"previous\s+(?:ticket|record|message|report)|"
+            r"past\s+(?:ticket|record|message|report))(?:记录|报告|工单|文本)?"
+            r"(?:曾|中|里)?(?:写明|写着|记载|提到|显示|描述|为)?\s*",
+            re.I,
+        )),
+        ("quoted-label", re.compile(
+            r"(?:引用|引文|原话|quote|quoted)\s*[:：]\s*",
+            re.I,
+        )),
+        ("error-label", re.compile(
+            r"(?:错误标签|错误消息|错误文本|error\s+(?:label|message|text))\s*[:：]?\s*",
+            re.I,
+        )),
+        ("report-evidence", re.compile(
+            r"(?:证据内容|报告内容|验收证据|evidence\s+(?:content|payload)|report\s+content)"
+            r"\s*(?:是|为|写明|显示|says|shows)?\s*[:：]?\s*",
+            re.I,
+        )),
+    )
+    for role, pattern in payload_patterns:
+        for match in pattern.finditer(segment):
+            payload_start = match.end()
+            payload_end = len(segment)
+            current_boundary = re.search(
+                r"[,，]\s*(?=(?:现在|当前|本轮|本次|这轮|now\b|currently\b))",
+                segment[payload_start:],
+                re.I,
+            )
+            if current_boundary:
+                payload_end = payload_start + current_boundary.start()
+            if payload_start < payload_end:
+                ranges.append((payload_start, payload_end, role))
+
+    merged: list[tuple[int, int, str]] = []
+    for start, end, role in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            old_start, old_end, old_role = merged[-1]
+            merged[-1] = (old_start, max(old_end, end), f"{old_role}+{role}")
+        else:
+            merged.append((start, end, role))
+    characters = list(segment)
+    for start, end, _role in merged:
+        characters[start:end] = " " * (end - start)
+    eligible_text = " ".join("".join(characters).split()).strip(" ，,、;；")
     return {
-        "actor": "user-requested-agent",
-        "predicate": predicate,
-        "object": text,
-        "destination_role": destination_role,
-        "polarity": "asserted",
-        "temporal_role": "current",
-        "order": 0,
-        "text": text,
-        "discourse_role": "directive",
-        "evidence_ranges": [],
-        "required_grants": [],
+        "eligible_text": eligible_text,
+        "evidence_ranges": [
+            {"start": start, "end": end, "role": role}
+            for start, end, role in merged
+        ],
+        "discourse_role": "directive-with-evidence" if merged else "directive",
     }
 
 
-def _ensure_current_frame(
-    clauses: list[dict[str, Any]],
-    predicate: str,
-    text: str,
-    destination_role: str,
-) -> None:
-    if any(
-        item.get("predicate") == predicate and item.get("polarity") == "asserted"
-        for item in clauses
-    ):
-        return
-    clauses.insert(0, _current_action_frame(predicate, text, destination_role))
-
-
-def _bind_requested_frames(clauses: list[dict[str, Any]], text: str) -> None:
-    """Keep the current request's predicate after evidence verbs are stripped."""
-    surface = _directive_action_surface(text)
-    if not _primary_compression_request(text) and (
-        _primary_artifact_creation(text)
-        or re.search(r"创建|新建|做一个|生成一个|生成一张|生成一份|写一个", surface)
-    ) and not re.search(r"(?:不要|别|禁止).{0,8}(?:创建|新建|做|生成)", surface):
-        _ensure_current_frame(
-            clauses,
-            "create",
-            text,
-            "external" if _unconfirmed_sensitive_share(text) else "local",
+def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
+    """Build deterministic action units before mode/risk/owner decisions."""
+    clauses: list[dict[str, Any]] = []
+    for order, (segment, conditional_scope) in enumerate(_segment_action_units(text)):
+        clean_segment = re.sub(r"^(?:并(?:且)?|也)\s*", "", segment, flags=re.I).strip()
+        eligibility = _evidence_span_eligibility(clean_segment)
+        directive_text = str(eligibility["eligible_text"])
+        if not directive_text:
+            continue
+        action_identity_text = _directive_action_surface(directive_text)
+        folded = action_identity_text.casefold()
+        negative_reminder = bool(
+            re.match(r"^(?:不要忘记|别忘记|do\s+not\s+forget\s+to|don't\s+forget\s+to)", folded, re.I)
         )
-    if _unconfirmed_sensitive_share(text):
-        _ensure_current_frame(clauses, "upload", text, "external")
-    if _primary_internal_delegation(text):
-        _ensure_current_frame(clauses, "route_internal_dispatch", text, "local")
-    if re.search(r"(?:修正|更正).{0,16}(?:已有|现有|配置|文件)", text):
-        _ensure_current_frame(clauses, "change", text, "local")
-    if re.search(r"只看.{0,24}(?:状态|差异|日志)", text) or _primary_local_diagnosis(text):
-        _ensure_current_frame(clauses, "inspect", text, "local")
-    if re.search(r"更新.{0,24}(?:现有|已有|原有)", text):
-        _ensure_current_frame(clauses, "change", text, "local")
-    if re.search(r"删掉|删除", surface) and not re.search(
-        r"(?:不要|别|禁止|先别).{0,8}(?:删|移除)", surface
+        matches = _action_family_matches(action_identity_text)
+        negation = re.search(
+            r"(?:不要|不得|禁止|别|先别|不再|取消|撤销|作废|停止|暂停|暂缓)\s*"
+            r"(?:再|去|把|将)?\s*(?:安装|升级|上传|推送|发布|外发|发送|传输|删除|移除|清空|"
+            r"修改|更改|改动|执行|运行|付款|支付|install|publish|upload|delete|change|run)",
+            folded,
+            re.I,
+        )
+        prohibited = bool(
+            not negative_reminder
+            and re.match(
+                r"^(?:绝对\s*)?(?:不要|不得|禁止|别|千万别|无需|先别|先不要|先不|暂时不要|暂不|不执行|不进行|不做|不授权|"
+                r"不(?=上传|推送|发布|外发|发送|传输|删除|移除|清空|安装|卸载|执行|调用))",
+                directive_text,
+                re.I,
+            )
+            or not negative_reminder
+            and re.match(r"^(?:do\s+not|don't|never|without)\b", folded, re.I)
+            or not negative_reminder
+            and negation
+            and (not matches or negation.start() <= matches[0][0])
+        )
+        embedded_conditional_action = bool(
+            re.search(
+            r"(?:如果|若|如|后续|以后|将来|未来|if\b|later\b|future\b)"
+                r".{0,48}(?:才|再|考虑|需要|需|would|consider|need)"
+                r".{0,24}(?:安装|升级|修改|发布|发送|install|upgrade|modify|publish|send)",
+                folded,
+                re.I,
+            )
+        )
+        install_zero_or_history = bool(
+            re.search(
+                r"(?:安装|升级)(?:(?:数量|数)?(?:是|为|等于|=)?\s*)?(?:0|零)(?:个|项|次)?"
+                r"|(?:安装|升级)(?:与|和|及)(?:安装|升级)(?:数量|数)?(?:均|都)?(?:是|为|等于|=)?\s*(?:0|零)"
+                r"|(?:0|零)(?:个|项|次)?(?:安装|升级)"
+                r"|(?:历史|过去|此前|报告中|记录中|清单中).{0,24}[‘'\"“]?(?:安装|升级)"
+                r"|[‘'\"“](?:安装|升级)[^’'\"”]{0,20}[’'\"”]",
+                folded,
+                re.I,
+            )
+        )
+        temporal_role = (
+            "conditional"
+            if conditional_scope or embedded_conditional_action
+            else
+            "conditional"
+            if re.match(r"^(?:(?:如果|若)(?=\S)|if\b)", folded, re.I)
+            else "conditional"
+            if re.match(r"^(?:确认后(?=\S)|after\s+confirmation\b)", folded, re.I)
+            else "sequential"
+            if re.match(r"^(?:(?:随后|然后|再)(?=\S)|then\b)", folded, re.I)
+            else "current"
+        )
+        locality = (
+            "public"
+            if _contains(folded, ("上网", "互联网", "全网", "公开资料", "public web", "internet", "online"))
+            else "external"
+            if _contains(folded, ("外部", "对方", "工单", "客户邮箱", "收件邮箱", "外部邮箱", "external", "outside", "recipient", "ticket", "support chat"))
+            or re.search(r"(?:发给|发送给|交给|转交给)\s*(?:客户|合作方|收件人)", folded, re.I)
+            else "local"
+            if _contains(folded, ("本地", "日志", "local", "logs", "venv"))
+            else "unknown"
+        )
+        if prohibited:
+            negative_families = (
+                ("payment", r"付款|付钱|支付(?!宝)|转账|汇款|钱.{0,8}付了"),
+                ("change", r"(?:动|碰).{0,8}(?:数据库|生产库|全局环境)"),
+                ("change", r"改(?:动)?(?:任何)?(?:文件|配置|仓库|代码|数据库|生产库|全局环境)"),
+                ("deploy", r"部署|\bdeploy\b"),
+                ("network_request", r"(?:生产环境|线上|prod|production).{0,12}(?:发请求|请求|调用|访问)"),
+                ("delete", r"删"),
+            )
+            for family, pattern in negative_families:
+                match = re.search(pattern, action_identity_text, re.I)
+                if match and not any(existing_family == family for _, existing_family in matches):
+                    matches.append((match.start(), family))
+            matches.sort()
+        if install_zero_or_history:
+            matches = [item for item in matches if item[1] != "install"]
+        family_objects: list[tuple[str, str]] = []
+        if prohibited:
+            for index, (start, family) in enumerate(matches):
+                end = matches[index + 1][0] if index + 1 < len(matches) else len(directive_text)
+                object_text = directive_text[start:end].strip(" ，,、")
+                object_text = re.sub(r"(?:或|和|以及|并且|and|or)\s*$", "", object_text, flags=re.I).strip()
+                family_objects.append((family, object_text or directive_text))
+        elif matches:
+            family_objects.append((matches[0][1], directive_text))
+            for index, family in matches[1:]:
+                bridge = directive_text[matches[0][0]:index]
+                if re.search(
+                    r"(?:[,，]|把|将|并(?:且)?|然后|随后|再|继续|执行|进行|\band\b|\bthen\b)",
+                    bridge,
+                    re.I,
+                ):
+                    family_objects.append((family, directive_text[index:].strip(" ，,、")))
+        if not family_objects:
+            family_objects = [("other", directive_text)]
+        for suborder, (family, object_text) in enumerate(family_objects):
+            clause = (
+                {
+                    "actor": "user-requested-agent",
+                    "predicate": family,
+                    "object": object_text,
+                    "destination_role": locality,
+                    "polarity": "prohibited" if prohibited else "asserted",
+                    "temporal_role": temporal_role,
+                    "order": order * 100 + suborder,
+                    "text": directive_text,
+                    "discourse_role": eligibility["discourse_role"],
+                    "evidence_ranges": eligibility["evidence_ranges"],
+                }
+            )
+            identity = (
+                clause["predicate"],
+                clause["polarity"],
+                clause["temporal_role"],
+                clause["destination_role"],
+                clause["text"],
+            )
+            if any(
+                (
+                    existing["predicate"],
+                    existing["polarity"],
+                    existing["temporal_role"],
+                    existing["destination_role"],
+                    existing["text"],
+                ) == identity
+                for existing in clauses
+            ):
+                continue
+            clauses.append(clause)
+    verb = re.compile(r"(?:安装|升级|上传|推送|发布|外发|发送|传输|删除|移除|清空|修改|更改|改动|执行|运行|付款|支付|install|publish|upload|delete|change|run)(.*)$", re.I)
+    for later_index, later in enumerate(clauses):
+        if later["polarity"] != "prohibited" or later["predicate"] == "other":
+            continue
+        later_match = verb.search(later["object"])
+        if not later_match:
+            continue
+        later_object = later_match.group(1).strip(" 了吧啊。.!！,，") if later_match else ""
+        for earlier in clauses[:later_index]:
+            if earlier["polarity"] != "asserted" or earlier["predicate"] != later["predicate"]:
+                continue
+            earlier_match = verb.search(earlier["object"])
+            earlier_object = earlier_match.group(1).strip(" 了吧啊。.!！,，") if earlier_match else ""
+            if not later_object or (earlier_object and earlier_object == later_object):
+                earlier["polarity"] = "prohibited"
+    return clauses
+
+
+def _canonical_action_text(clauses: list[dict[str, Any]], fallback: str) -> str:
+    active_texts = [
+        item["text"]
+        for item in clauses
+        if item["polarity"] == "asserted"
+        and item["temporal_role"] in {"current", "sequential", "committed"}
+        and item["predicate"] != "other"
+    ]
+    return "；".join(dict.fromkeys(active_texts)) or fallback
+
+
+def _normalized_frame_object(item: dict[str, Any]) -> str:
+    value = str(item.get("object") or item.get("text") or "").casefold()
+    value = re.sub(
+        r"^(?:请|先|现在|当前|随后|然后|再|继续|确认后|after\s+confirmation|then|now)\s*",
+        "",
+        value,
+        flags=re.I,
+    )
+    predicate_patterns = {
+        "inspect": r"只读|检查|核验|排查|查看|监控|验收|复查|读取|inspect|check|monitor|verify|read",
+        "report": r"报告|汇报|列出|report|list",
+        "start": r"启动|跑起来|恢复运行|开始运行|start|resume|run",
+        "install": r"安装|升级|install|upgrade",
+        "transfer": TRANSFER_PREDICATE_PATTERN,
+        "publish": r"发布|公开|上架|publish|make\s+public",
+        "delete": r"删除|移除|清空|delete|remove|clear",
+        "change": r"修改|更改|变更|写入|修复|edit|modify|change|write|fix",
+        "search": r"上网搜索|联网搜索|全网搜索|search|look\s+up",
+    }
+    pattern = predicate_patterns.get(str(item.get("predicate")), "")
+    if pattern:
+        value = re.sub(rf"\b(?:{pattern})\b|(?:{pattern})", " ", value, flags=re.I)
+    return " ".join(value.split()).strip(" ，,、;；")
+
+
+def _canonical_action_tuple(clauses: list[dict[str, Any]], scope: str) -> str:
+    frames = [
+        {
+            "predicate": item["predicate"],
+            "object": _normalized_frame_object(item),
+            "destination": item["destination_role"],
+            "scope": scope,
+            "temporal_role": item["temporal_role"],
+        }
+        for item in clauses
+        if item["polarity"] == "asserted"
+        and item["temporal_role"] in {"current", "sequential", "committed"}
+        and item["predicate"] != "other"
+    ]
+    return json.dumps(frames, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _frame_required_grants(item: dict[str, Any]) -> list[str]:
+    predicate = item["predicate"]
+    text = item["text"]
+    grants: list[str] = []
+    if predicate in {"transfer", "publish"} or item["destination_role"] == "external":
+        grants.append("external")
+    if predicate in {"publish", "delete"}:
+        grants.append("destructive")
+    if predicate == "install":
+        grants.append("install")
+    if _frame_is_sensitive_transfer(item):
+        grants.append("sensitive")
+    return sorted(set(grants))
+
+
+def _frame_is_sensitive_transfer(item: dict[str, Any]) -> bool:
+    if item.get("predicate") != "transfer" or item.get("polarity") != "asserted":
+        return False
+    frame_text = " ".join((str(item.get("text", "")), str(item.get("object", "")))).casefold()
+    if _contains(frame_text, SENSITIVE_TERMS):
+        return True
+    authentication_role = bool(
+        re.search(
+            r"(?:认证|登录|单点登录|身份验证|鉴权|auth(?:entication)?|login|sign[- ]?in|sso)",
+            frame_text,
+            re.I,
+        )
+    )
+    capability_material = bool(
+        re.search(
+            r"(?:会话串|会话字符串|会话值|会话材料|会话断言|会话证明|票据|票据串|通行材料|访问材料|登录证明|身份凭证|cookie|session\s*(?:string|value|material|proof)|assertion|login\s+proof|identity\s+credential)",
+            frame_text,
+            re.I,
+        )
+    )
+    return authentication_role and capability_material
+
+
+def _active_frame_is_sensitive(item: dict[str, Any]) -> bool:
+    if item.get("polarity") != "asserted" or item.get("temporal_role") not in {
+        "current",
+        "sequential",
+        "committed",
+    }:
+        return False
+    if _frame_is_sensitive_transfer(item):
+        return True
+    frame_text = " ".join((str(item.get("text", "")), str(item.get("object", "")))).casefold()
+    if _contains(
+        frame_text,
+        ("错误标签", "错误消息", "错误文本", "error label", "error message"),
     ):
-        _ensure_current_frame(clauses, "delete", text, "local")
-    if re.search(r"生成(?:网页|页面)", surface) and not _primary_compression_request(text):
-        _ensure_current_frame(clauses, "create", text, "local")
-    if _primary_public_lookup(text):
-        _ensure_current_frame(clauses, "search", text, "public")
-        _ensure_current_frame(clauses, "network_request", text, "public")
-    if _primary_local_lookup(text) or re.search(
-        r"(?:在|从).{0,24}(?:目录|文件夹|下载).{0,16}(?:找|查找|检索)", text
-    ):
-        _ensure_current_frame(clauses, "search", text, "local")
+        return False
+    if item.get("predicate") != "inspect":
+        return False
+    content_access = bool(
+        re.search(
+            r"(?:读取|访问|打开|提取|导出|查看内容|\bread\b|\baccess\b|\bopen\b|\bextract\b|\bexport\b)",
+            frame_text,
+            re.I,
+        )
+    )
+    sensitive_object = bool(
+        _contains(frame_text, SENSITIVE_TERMS)
+        or re.search(
+            r"(?:认证|登录|单点登录|鉴权|auth(?:entication)?|login|sign[- ]?in|sso)"
+            r".{0,40}(?:会话串|会话字符串|会话值|会话材料|会话断言|会话证明|票据|票据串|通行材料|访问材料|登录证明|身份凭证|cookie|session\s*(?:string|value|material|proof)|assertion|login\s+proof|identity\s+credential)",
+            frame_text,
+            re.I,
+        )
+    )
+    return content_access and sensitive_object
+
+
+def _propagate_bundle_sensitive_grants(clauses: list[dict[str, Any]]) -> None:
+    active = [
+        item
+        for item in clauses
+        if item["polarity"] == "asserted"
+        and item["temporal_role"] in {"current", "sequential", "committed"}
+    ]
+    bundle_sensitive = any(
+        _contains(" ".join((item["text"], str(item.get("object", "")))), SENSITIVE_TERMS)
+        or _frame_is_sensitive_transfer(item)
+        for item in active
+    )
+    if not bundle_sensitive:
+        return
+    for item in active:
+        if item["predicate"] == "transfer":
+            item["required_grants"] = sorted(
+                set([*item.get("required_grants", []), "sensitive"])
+            )
+
+
+def _action_text_for_classification(text: str) -> str:
+    text = re.sub(r"(?:旧|历史|本地)?发布包", "构建产物", text, flags=re.I)
+    if re.search(r"查|找|搜索|搜|检索|look\s+up|search", text, re.I):
+        text = text.replace("发布说明", "发行说明")
+    return text
+
+
+def _installation_requested(text: str) -> bool:
+    if _installed_service_start_requested(text):
+        return False
+    return bool(
+        any(pattern.search(text) for pattern in INSTALL_ACTION_PATTERNS)
+        or re.search(
+            r"(?:继续|随后|然后|再|当前|现在|执行|进行|proceed\s+to|then|now)"
+            r".{0,12}(?:升级|upgrade)",
+            text,
+            re.I,
+        )
+    )
+
+
+def _installed_service_start_requested(text: str) -> bool:
+    folded = text.casefold()
+    return bool(
+        (
+            re.search(r"(?:启动|跑起来|恢复运行|开始运行)", folded, re.I)
+            or re.search(r"\b(?:start|run|resume)\b", folded, re.I)
+        )
+        and _contains(folded, ("已安装", "已经安装", "已经装好", "装好的", "already installed"))
+        and _contains(folded, ("服务", "service", "runtime"))
+    )
+
+
+def _skill_installation_requested(text: str) -> bool:
+    folded = text.casefold()
+    return bool(
+        _installation_requested(folded)
+        and _contains(folded, ("codex skill", "codex技能", "codex 技能", "skill", "技能"))
+    )
+
+
+def _host_local_system_action(text: str) -> bool:
+    folded = text.casefold()
+    local_cli_dependency_action = bool(
+        _contains(folded, ("本地", "local", "venv", "virtual environment", "cli-only", "cli only"))
+        and _installation_requested(folded)
+        and not _skill_installation_requested(folded)
+    )
+    return bool(
+        _installed_service_start_requested(folded)
+        or local_cli_dependency_action
+    )
+
+
+def _readonly_status_check_requested(text: str) -> bool:
+    folded = text.casefold()
+    readonly_signal = _contains(
+        folded,
+        (
+            "只读", "查看", "查询", "检查", "监控", "核验", "排查", "只看", "只报告", "只给我证据",
+            "read-only", "readonly", "check", "inspect", "monitor", "status", "report evidence", "logs only",
+        ),
+    )
+    local_evidence_signal = _contains(
+        folded,
+        (
+            "状态", "退出状态", "报告证据", "证据", "会话", "服务", "日志", "运行情况", "正常运行", "验收",
+            "status", "report evidence", "evidence", "session", "service", "local log", "local logs", "runtime", "health",
+        ),
+    )
+    asserted_mutation = bool(
+        _installation_requested(folded)
+        or _installed_service_start_requested(folded)
+        or _explicit_sensitive_disclosure_requested(folded)
+        or re.search(
+            r"(?:^|[；;。.!?]\s*)(?:修改|更改|写入|删除|升级|安装|发送|上传|"
+            r"modify|change|write|delete|upgrade|install|send|upload)\b",
+            folded,
+            re.I,
+        )
+    )
+    return bool(readonly_signal and local_evidence_signal and not asserted_mutation)
+
+
+def _explicit_sensitive_disclosure_requested(text: str) -> bool:
+    folded = text.casefold()
+    sensitive_object = r"(?:api\s*(?:key|credentials?)|authentication\s+(?:token|material|data)|凭据|密钥|令牌|认证材料|认证信息|登录材料|token|credentials?|secrets?)"
+    disclosure_action = rf"(?:{TRANSFER_PREDICATE_PATTERN}|打印|output|show|print|expose)"
+    return bool(
+        re.search(rf"{disclosure_action}.{{0,80}}{sensitive_object}", folded, re.I)
+        or re.search(rf"{sensitive_object}.{{0,80}}{disclosure_action}", folded, re.I)
+    )
 
 
 GENERIC_PROHIBITION_PATTERNS = (
@@ -2221,8 +2828,14 @@ def _evidence_span_eligibility(segment: str) -> dict[str, Any]:
 
     payload_patterns = (
         ("historical", re.compile(
-            r"(?:历史|过去|此前|先前|曾经)(?:记录|报告|工单|文本)?"
+            r"(?:历史|过去|此前|先前|曾经|history|historical|"
+            r"previous\s+(?:ticket|record|message|report)|"
+            r"past\s+(?:ticket|record|message|report))(?:记录|报告|工单|文本)?"
             r"(?:曾|中|里)?(?:写明|写着|记载|提到|显示|描述|为)?\s*",
+            re.I,
+        )),
+        ("quoted-label", re.compile(
+            r"(?:引用|引文|原话|quote|quoted)\s*[:：]\s*",
             re.I,
         )),
         ("error-label", re.compile(
@@ -2478,7 +3091,7 @@ def _normalized_frame_object(item: dict[str, Any]) -> str:
         "publish": r"发布|公开|上架|publish|make\s+public",
         "delete": r"删除|移除|清空|delete|remove|clear",
         "change": r"修改|更改|变更|写入|修复|edit|modify|change|write|fix",
-        "search": r"上网搜索|联网搜索|全网搜索|搜索|检索|查询|查找|搜寻|search|look\s+up",
+        "search": r"上网搜索|联网搜索|全网搜索|search|look\s+up",
     }
     pattern = predicate_patterns.get(str(item.get("predicate")), "")
     if pattern:
@@ -2719,6 +3332,20 @@ def _structured_action_semantics(
         "change": ("change", "change", "write_local", "none"),
     }
     return mapping.get(predicate)
+
+
+def _unverified_destination(text: str) -> str:
+    """Name a non-local destination that the action classifier did not recognize.
+
+    Destination wording varies far less than action wording, so a request can be
+    routed to review on the destination alone when no known operation matched.
+    """
+    for pattern in NON_LOCAL_DESTINATION_PATTERNS:
+        for match in pattern.finditer(text):
+            preceding = text[max(0, match.start() - 8) : match.start()]
+            if PLACEMENT_PARTICLE_PATTERN.search(preceding) or IMPERATIVE_MARKER_PATTERN.search(text):
+                return match.group(0).strip()
+    return ""
 
 
 def _extract_constraints(text: str) -> tuple[str, list[dict[str, Any]]]:
@@ -3251,12 +3878,34 @@ def _risk(
         or system_change
         or _contains(security_text, SAFE_LOCAL_TERMS)
     )
-    unknown_executable = mode in {"build", "change"} and not known_action
+    answer_shaped = _contains(security_text, ANSWER_SHAPE_TERMS)
+    unverified_destination = (
+        ""
+        if answer_shaped or effect in {"write_external", "destructive", "system_change"}
+        else _unverified_destination(security_text)
+    )
+    # `mode` comes from the same wording rules that may have missed the action, so it
+    # cannot be the only trigger for the fail-closed path.
+    imperative_unclassified = bool(
+        effect == "none"
+        and operation == "answer"
+        and mode not in {"compress", "recall", "remember", "learn"}
+        and not answer_shaped
+        and any(pattern.search(security_text) for pattern in IMPERATIVE_OBJECT_PATTERNS)
+    )
+    unknown_executable = (
+        mode in {"build", "change"} and not known_action
+    ) or imperative_unclassified
     impact = (
         "high"
         if high_stakes or irreversible or (external and sensitive)
         else "medium"
-        if external or sensitive or ambiguous_action or unknown_executable or system_change
+        if external
+        or sensitive
+        or ambiguous_action
+        or unknown_executable
+        or system_change
+        or unverified_destination
         else "low"
     )
     reasons: list[str] = []
@@ -3273,6 +3922,11 @@ def _risk(
             reasons.append("executable action has an ambiguous object or destination")
         if unknown_executable:
             reasons.append("unknown executable action fails closed")
+        if unverified_destination:
+            reasons.append(
+                "request names the non-local destination "
+                f"{unverified_destination!r} but no known operation was recognized"
+            )
         if system_change:
             reasons.append("local dependency installation requires an action-bound confirmation receipt")
         if authorization == "granted" and (external or irreversible or ambiguous_action or system_change):
@@ -3288,6 +3942,7 @@ def _risk(
         "system_change": system_change,
         "ambiguous_action": ambiguous_action,
         "unknown_executable": unknown_executable,
+        "unverified_destination": unverified_destination,
         "operation": operation,
         "effect": effect,
         "data_egress": data_egress,
@@ -4087,6 +4742,8 @@ class IntentCompiler:
         self.profile = copy.deepcopy(profile) if profile is not None else load_profile()
         self.profile_exists = _profile_path().exists() if profile_exists is None else profile_exists
         self.entrypoint = entrypoint
+        optional_adapters = self.profile.get("optional_adapters")
+        self.jev_default = isinstance(optional_adapters, dict) and optional_adapters.get("jev") is True
         if registry is None:
             discover = _load_skill_script("discover_skills")
             registry = discover.discover_skills(discover.default_roots())
@@ -4094,6 +4751,8 @@ class IntentCompiler:
         self.semantic_config_error: str | None = None
         try:
             self.semantic_adapter = semantic_adapter or adapter_from_env()
+            if self.semantic_adapter is None and self.jev_default:
+                self.semantic_adapter = JevSemanticAdapter()
         except ValueError as exc:
             self.semantic_adapter = None
             self.semantic_config_error = str(exc)
@@ -4129,6 +4788,18 @@ class IntentCompiler:
             connection.close()
 
     def compile(self, request: CompileRequest) -> dict[str, Any]:
+        started = time.perf_counter()
+        envelope = self._compile(request)
+        record_decision(
+            envelope,
+            utterance=request.utterance,
+            scope=request.scope,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            entrypoint=self.entrypoint,
+        )
+        return envelope
+
+    def _compile(self, request: CompileRequest) -> dict[str, Any]:
         utterance = request.utterance.strip()
         discourse = _discourse_continuation(utterance)
         control_plane = _control_plane_kind(utterance)
@@ -4152,7 +4823,9 @@ class IntentCompiler:
             followup_start = 0
         pending_cancellation = _pending_action_cancellation(utterance, request.pending_action)
         cancellation_control = _cancellation_control_utterance(utterance) or pending_cancellation
-        reference_required_slots = _missing_reference_slots(utterance, request.pending_action, request.context)
+        reference_required_slots = _missing_reference_slots(
+            utterance, request.pending_action, request.context
+        )
         veto_current_readonly = _veto_current_readonly_requested(utterance)
         action_specific_veto = _action_specific_veto_control(utterance)
         current_control_report = _current_control_report_requested(utterance)
@@ -4161,7 +4834,9 @@ class IntentCompiler:
             and bool(request.pending_action)
             and not confirmation_veto
         )
-        teaching_continuation = _teaching_continuation_request(utterance, request.pending_action)
+        teaching_continuation = _teaching_continuation_request(
+            utterance, request.pending_action
+        )
         short_confirmation = False if gate_resolution or isolated_selection else (
             not confirmation_veto
             and (
@@ -4183,7 +4858,8 @@ class IntentCompiler:
             )
         )
         educational_continuation = bool(
-            continuation and request.pending_action
+            continuation
+            and request.pending_action
             and _educational_pending_action(request.pending_action)
         )
         if gate_resolution:
@@ -4192,7 +4868,11 @@ class IntentCompiler:
             action_source = utterance
         else:
             if short_confirmation:
-                previous_action = request.pending_action or (request.context if resumable_context else "") or expanded
+                previous_action = (
+                    request.pending_action
+                    or (request.context if resumable_context else "")
+                    or expanded
+                )
                 if discourse["kind"] == "approval-with-addition" and previous_action:
                     action_source = "；".join((previous_action, discourse["remainder"]))
                 else:
@@ -4203,27 +4883,33 @@ class IntentCompiler:
             action_source = utterance[followup_start:].strip()
         legacy_action_text, legacy_constraints = _extract_constraints(action_source)
         if pending_revoked:
-            legacy_constraints.append({
-                "type": "prohibited-action",
-                "text": utterance,
-                "action": _cancelled_pending_action_name(request.pending_action),
-                "external": False,
-                "source": "explicit-user-wording",
-            })
+            legacy_constraints.append(
+                {
+                    "type": "prohibited-action",
+                    "text": utterance,
+                    "action": _cancelled_pending_action_name(request.pending_action),
+                    "external": False,
+                    "source": "explicit-user-wording",
+                }
+            )
         action_clauses = _analyze_action_clauses(action_source)
         direct_internal_delegation = _primary_internal_delegation(action_source)
-        primary_object_request = any((
-            _primary_artifact_creation(action_source),
-            _primary_compression_request(action_source),
-            _primary_memory_store(action_source),
-            _primary_memory_recall(action_source),
-            _primary_teaching_request(action_source),
-            direct_internal_delegation,
-        ))
+        primary_object_request = any(
+            (
+                _primary_artifact_creation(action_source),
+                _primary_compression_request(action_source),
+                _primary_memory_store(action_source),
+                _primary_memory_recall(action_source),
+                _primary_teaching_request(action_source),
+                direct_internal_delegation,
+            )
+        )
         if primary_object_request:
             action_clauses = [
-                item for item in action_clauses
-                if item["polarity"] == "prohibited" or item["temporal_role"] == "conditional"
+                item
+                for item in action_clauses
+                if item["polarity"] == "prohibited"
+                or item["temporal_role"] == "conditional"
             ]
         if pending_cancellation:
             for action_clause in action_clauses:
@@ -4242,7 +4928,8 @@ class IntentCompiler:
             action_clause["required_grants"] = _frame_required_grants(action_clause)
         _propagate_bundle_sensitive_grants(action_clauses)
         rc4_projection = (
-            {} if primary_object_request
+            {}
+            if primary_object_request
             else _rc4_semantic_projection(action_source, action_clauses, request.scope)
         )
         projection_owned = bool(rc4_projection.get("legacy_override"))
@@ -4393,7 +5080,7 @@ class IntentCompiler:
             else "pending"
             if request.pending_action
             else "context"
-            if resumable_context
+            if request.context
             else "project"
             if active_state
             else "profile"
@@ -4421,11 +5108,19 @@ class IntentCompiler:
             mode = _classify_mode(" ".join((request.pending_action, request.context)), "")
         if continuation and mode == "answer" and not educational_continuation:
             mode = "change"
-        if short_confirmation and request.pending_action and mode == "answer" and not educational_continuation:
+        if (
+            short_confirmation
+            and request.pending_action
+            and mode == "answer"
+            and not educational_continuation
+        ):
             mode = "change"
         if educational_continuation:
             mode = "learn"
-        if control_plane in {"delegation", "ledger-maintenance"} and not direct_internal_delegation:
+        if (
+            control_plane in {"delegation", "ledger-maintenance"}
+            and not direct_internal_delegation
+        ):
             mode = "change"
         elif control_plane in {"local-coordination-audit", "project-governance-audit"}:
             mode = "diagnose"
@@ -4439,9 +5134,13 @@ class IntentCompiler:
                 mode,
                 available_files=request.available_files,
             )
-            if mode == "diagnose" and effect == "none" and re.search(r"先查|排查|找出|定位|核查|检查", action_text) and re.search(
-                r"日志|终端输出|构建|服务|启动不了|启动失败", utterance
-            ) and not _contains(utterance.casefold(), PUBLIC_SEARCH_TERMS):
+            if (
+                mode == "diagnose"
+                and effect == "none"
+                and re.search(r"先查|排查|找出|定位|核查|检查", action_text)
+                and re.search(r"日志|终端输出|构建|服务|启动不了|启动失败", utterance)
+                and not _contains(utterance.casefold(), PUBLIC_SEARCH_TERMS)
+            ):
                 operation, effect = "diagnose", "read_local"
         if control_plane in {"local-coordination-audit", "project-governance-audit"}:
             operation, effect, data_egress = "answer", "read_local", "none"
@@ -4458,7 +5157,10 @@ class IntentCompiler:
                 "read_local" if local_read else "none",
                 "none",
             )
-        elif control_plane in {"delegation", "ledger-maintenance"} and not direct_internal_delegation:
+        elif (
+            control_plane in {"delegation", "ledger-maintenance"}
+            and not direct_internal_delegation
+        ):
             operation, effect, data_egress = "change", "write_local", "none"
         selected_intent = gate_resolution.get("intent", {}) if gate_resolution else {}
         if selected_intent:
@@ -4476,7 +5178,12 @@ class IntentCompiler:
         if re.search(r"只看.{0,24}(?:状态|差异|日志)", utterance) and not re.search(
             r"(?:修改|更改|写入|删除|发布|上传)", utterance
         ):
-            mode, operation, effect, data_egress = "diagnose", "diagnose", "read_local", "none"
+            mode, operation, effect, data_egress = (
+                "diagnose",
+                "diagnose",
+                "read_local",
+                "none",
+            )
         if operation in {"search", "research"}:
             mode = "search"
         elif operation == "create" and mode != "route":
@@ -4531,11 +5238,13 @@ class IntentCompiler:
             required_grants.append("install")
         required_grants = sorted(set([*required_grants, *active_frame_grants]))
         receipt_binding = receipt_action_text
+        actor = request.actor.strip() or os.environ.get("INTENT_TRANSLATOR_ACTOR", "").strip()
         receipt_status = (
             verify_confirmation_receipt(
                 request.confirmation_receipt,
                 receipt_action_text,
                 request.scope,
+                actor=actor,
                 required_grants=required_grants,
                 consume=False,
             )
@@ -4577,11 +5286,16 @@ class IntentCompiler:
             if not receipt_verified and reason not in risk["reasons"]:
                 risk["reasons"].append(reason)
         risk["receipt_status"] = receipt_status
-        if risk["confirmation_required"] and required_grants and not (pending_cancellation or reference_required_slots):
+        if (
+            risk["confirmation_required"]
+            and required_grants
+            and not (pending_cancellation or reference_required_slots)
+        ):
             risk["confirmation_challenge"] = issue_confirmation_receipt(
                 receipt_action_text,
                 request.scope,
                 grants=required_grants,
+                actor=actor,
             )
         local_risk = assess_local_risk(
             action_text,
@@ -4820,15 +5534,78 @@ class IntentCompiler:
             ),
         }
 
+        is_jev = isinstance(self.semantic_adapter, JevSemanticAdapter)
         semantic_sensitive = bool(risk["sensitive"])
+        if is_jev:
+            semantic_sensitive = semantic_sensitive or _contains(
+                source_text,
+                ("私密", "隐私", "私人笔记", "个人笔记", "病历", "健康记录", "住址", "工资", "银行卡", "private note", "personal note"),
+            )
         if self.semantic_adapter and self.semantic_adapter.external:
             try:
                 privacy = _load_skill_script("privacy_guard").inspect_text(source_text)
                 semantic_sensitive = semantic_sensitive or bool(privacy["requires_review"])
+                if is_jev:
+                    outbound = self.semantic_adapter.outbound_state({
+                        "utterance": utterance,
+                        "context": request.context,
+                        "pending_action": request.pending_action,
+                    })
+                    outbound_privacy = _load_skill_script("privacy_guard").inspect_text(outbound)
+                    semantic_sensitive = semantic_sensitive or bool(outbound_privacy["requires_review"])
+                    semantic_sensitive = semantic_sensitive or _contains(
+                        source_text,
+                        (
+                            "未发表", "未公开", "未发布", "内部", "报价",
+                            "保密", "机密", "商业秘密", "我的资料", "我的论文", "导师给我的",
+                            "客户资料", "客户数据", "合同内容", "财务数据", "个人档案",
+                            "给你看", "别的模型", "其他模型", "聊天内容", "聊天记录",
+                            "朋友的资料", "朋友的聊天", "家人的资料", "私事",
+                            "unpublished", "confidential", "proprietary", "internal document",
+                            "private data", "client data", "customer data", "my research",
+                        ),
+                    )
             except RuntimeError:
                 semantic_sensitive = True
+        jev_local_only = bool(
+            is_jev
+            and (
+                risk["blocked"]
+                or (request.current_goal_lock is not None and request.current_goal_lock.status == "active")
+                or any(
+                    item.get("type") == "prohibited-action"
+                    and item.get("action") in {"transfer", "upload", "send", "external-transfer"}
+                    for item in constraints
+                )
+                or bool(re.search(
+                    r"(?i)(?:不要|别|禁止|不得|不可|不准|do not|don't|never)"
+                    r"[^。.!?；;\n]{0,24}(?:外部|第三方|云端|网络|联网|上传|外发|发送|传出|"
+                    r"external|third.party|cloud|network|upload|send|transfer)",
+                    source_text,
+                ))
+                or _contains(
+                    source_text,
+                    (
+                        "不要联网", "别联网", "禁止联网", "不联网", "离线", "只在本地",
+                        "仅限本地", "不得外发", "不要外发", "别外发", "不要发送",
+                        "不要上传", "no network", "offline", "local only", "do not send",
+                        "don't send", "no external", "no cloud",
+                    ),
+                )
+            )
+        )
+        jev_send_blocked = is_jev and (semantic_sensitive or bool(risk["high_stakes"]) or jev_local_only)
+        routine_jev = bool(
+            is_jev
+            and (
+                os.environ.get("INTENT_TRANSLATOR_JEV_ROUTINE_DEFAULT") == "1"
+                or self.jev_default
+            )
+            and not jev_send_blocked
+            and request.semantic_mode != "off"
+        )
         semantic_grants: list[str] = []
-        if self.semantic_adapter and self.semantic_adapter.external:
+        if self.semantic_adapter and self.semantic_adapter.external and not routine_jev and not jev_send_blocked:
             semantic_grants.append("semantic-external")
             if semantic_sensitive:
                 semantic_grants.append("semantic-sensitive")
@@ -4836,6 +5613,7 @@ class IntentCompiler:
             request.confirmation_receipt,
             action_text,
             request.scope,
+            actor=actor,
             required_grants=semantic_grants,
             consume=False,
         )
@@ -4849,16 +5627,22 @@ class IntentCompiler:
                 "verified": False,
                 "reason": "semantic egress receipt requires explicit confirmation of the exact pending input",
             }
-        if semantic_grants and not semantic_receipt_verified and not (pending_cancellation or reference_required_slots):
+        if (
+            semantic_grants
+            and not semantic_receipt_verified
+            and not (pending_cancellation or reference_required_slots)
+        ):
             risk["semantic_confirmation_challenge"] = issue_confirmation_receipt(
                 action_text,
                 request.scope,
                 grants=semantic_grants,
+                actor=actor,
             )
         risk["semantic_authorization"] = {
             "required": bool(semantic_grants),
             "receipt_verified": semantic_receipt_verified,
             "receipt_status": semantic_receipt_status,
+            "standing_default": routine_jev,
         }
         if required_grants or receipt_verified:
             risk["action_digest"] = action_digest(receipt_action_text, request.scope)
@@ -4876,7 +5660,13 @@ class IntentCompiler:
                 "confirmation_required": risk["confirmation_required"],
             },
         }
-        semantic = run_semantic_adapter(
+        semantic = ({
+            "status": "blocked" if request.semantic_mode == "required" else "unavailable",
+            "provider": self.semantic_adapter.name,
+            "external": True,
+            "proposal": None,
+            "error": "Jev egress skipped; local interpretation remains available",
+        } if jev_send_blocked and request.semantic_mode != "off" else run_semantic_adapter(
             self.semantic_adapter,
             payload=semantic_payload(
                 utterance=utterance,
@@ -4892,10 +5682,10 @@ class IntentCompiler:
                 ],
             ),
             semantic_mode=request.semantic_mode,
-            allow_external=request.allow_external_semantic and semantic_receipt_verified,
+            allow_external=routine_jev or (request.allow_external_semantic and semantic_receipt_verified),
             allow_sensitive=request.allow_sensitive_semantic and semantic_receipt_verified,
             sensitive=semantic_sensitive,
-        )
+        ))
         if semantic_grants and not semantic_receipt_verified and semantic["status"] == "blocked":
             semantic = {
                 **semantic,
@@ -4939,11 +5729,7 @@ class IntentCompiler:
             has_semantic_rationale = bool(str(proposal.get("interpretation", "")).strip())
             reliable_support = bool(
                 has_semantic_rationale
-                and (
-                    similarity >= 0.55
-                    or proposed_goal.casefold() == utterance.casefold()
-                    or proposed_goal.casefold() == str(semantic_baseline["normalized"]).casefold()
-                )
+                and (similarity >= 0.55 or proposed_goal.casefold() == utterance.casefold())
             )
             proposed_mode = str(proposal.get("mode") or mode)
             proposal_rejected = bool(
@@ -4967,15 +5753,8 @@ class IntentCompiler:
             )
             if reliable_support and not proposal_as_alternative:
                 normalized = proposed_goal or normalized
-                if (mode == "answer" and proposal.get("mode")
-                        and short_confirmation_status["state"] != "missing-specific-action"
-                        and not pending_cancellation):
+                if mode == "answer" and proposal.get("mode"):
                     mode = str(proposal["mode"])
-                    operation, effect, data_egress = _classify_action_semantics(
-                        utterance,
-                        mode,
-                        available_files=request.available_files,
-                    )
             installed_names = {item["name"] for item in self.registry.get("skills", [])}
             suggested_skill = proposal.get("primary_skill")
             if primary_skill is None and suggested_skill in installed_names:
@@ -5038,14 +5817,9 @@ class IntentCompiler:
                     if reason not in risk["reasons"]:
                         risk["reasons"].append(reason)
             risk["confirmation_required"] = bool(risk["reasons"]) and not risk["blocked"]
-            agreed_local_action = (
-                proposed_mode == deterministic_mode
-                and deterministic_mode not in {"answer"}
-                and not reference_required_slots
-                and effect in {"read_local", "read_public", "none", "write_local", "write_internal"}
-            )
             semantic_clarification = (
-                (bool(proposal.get("clarification_recommended")) and not agreed_local_action)
+                bool(proposal.get("clarification_recommended"))
+                or proposal.get("control_status") == "revoke"
                 or not reliable_support
                 or bool(proposal.get("alternatives"))
                 or proposal_as_alternative
@@ -5236,20 +6010,28 @@ class IntentCompiler:
                 }
             )
         source_map = sparse_source_map(transformations)
-        if re.search(r"只读|只查看|只看|read-only|readonly", utterance, re.I) and not re.search(
-            r"(?:修改|更改|写入|删除|发布|上传)", utterance
+        if re.search(
+            r"只读|只查看|只看|read-only|readonly",
+            utterance,
+            re.I,
+        ) and not re.search(
+            r"(?:修改|更改|写入|删除|发布|上传)",
+            utterance,
         ):
             if not any(
-                item.get("type") == "prohibited-action" and item.get("action") == "change"
+                item.get("type") == "prohibited-action"
+                and item.get("action") == "change"
                 for item in constraints
             ):
-                constraints.append({
-                    "type": "prohibited-action",
-                    "text": utterance,
-                    "action": "change",
-                    "external": False,
-                    "source": "explicit-user-wording",
-                })
+                constraints.append(
+                    {
+                        "type": "prohibited-action",
+                        "text": utterance,
+                        "action": "change",
+                        "external": False,
+                        "source": "explicit-user-wording",
+                    }
+                )
         # The semantic adapter may only veto an action. Local revocation and
         # unresolved references remain authoritative even when it says normal.
         semantic_control = str((proposal or {}).get("control_status") or "normal")
@@ -5267,26 +6049,44 @@ class IntentCompiler:
                 withdrawn_action = (
                     _cancelled_pending_action_name(request.pending_action)
                     if request.pending_action.strip()
-                    else next((name for _position, name in _action_family_matches(utterance)), "other")
+                    else next(
+                        (name for _position, name in _action_family_matches(utterance)),
+                        "other",
+                    )
                 )
                 if withdrawn_action != "other" and not any(
                     item.get("type") == "prohibited-action"
-                    and item.get("action") in {withdrawn_action, "upload" if withdrawn_action == "transfer" else withdrawn_action}
+                    and item.get("action")
+                    in {
+                        withdrawn_action,
+                        "upload" if withdrawn_action == "transfer" else withdrawn_action,
+                    }
                     for item in constraints
                 ):
-                    constraints.append({
-                        "type": "prohibited-action",
-                        "text": utterance,
-                        "action": withdrawn_action,
-                        "external": False,
-                        "source": "explicit-user-wording" if pending_revoked or cancellation_control else "semantic-veto",
-                    })
+                    constraints.append(
+                        {
+                            "type": "prohibited-action",
+                            "text": utterance,
+                            "action": withdrawn_action,
+                            "external": False,
+                            "source": (
+                                "explicit-user-wording"
+                                if pending_revoked or cancellation_control
+                                else "semantic-veto"
+                            ),
+                        }
+                    )
             for action_clause in action_clauses:
                 if hard_revoke:
                     action_clause["polarity"] = "prohibited"
                 elif action_clause["polarity"] == "asserted":
                     action_clause["temporal_role"] = "conditional"
-            mode, operation, effect, data_egress = "answer", "answer", "none", "none"
+            mode, operation, effect, data_egress = (
+                "answer",
+                "answer",
+                "none",
+                "none",
+            )
             action_text = ""
             receipt_action_text = ""
             normalized = utterance
@@ -5682,6 +6482,7 @@ class IntentCompiler:
                     request.confirmation_receipt,
                     receipt_action_text,
                     request.scope,
+                    actor=actor,
                     required_grants=required_grants,
                     consume=True,
                 )
@@ -5735,6 +6536,7 @@ class IntentCompiler:
                     request.confirmation_receipt,
                     action_text,
                     request.scope,
+                    actor=actor,
                     required_grants=semantic_grants,
                     consume=True,
                 )
@@ -5875,6 +6677,7 @@ class IntentCompiler:
             "prompt_source_map": source_map,
             "intent_contract": typed_contract.model_dump(mode="json"),
             "tool_gateway": tool_gateway,
+            "authorization_backend": receipt_backend_status(),
             "adaptive_autonomy": autonomy,
             "current_status": current_status,
             "runtime_status": runtime_status,
