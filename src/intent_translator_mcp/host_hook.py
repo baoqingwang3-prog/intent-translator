@@ -108,6 +108,7 @@ _MUTATING_MCP_TOOL = re.compile(
 )
 
 _MEMORY_SESSIONS: dict[str, tuple[str, int]] = {}
+_MEMORY_CHALLENGES: dict[str, tuple[dict[str, Any], int]] = {}
 
 
 @dataclass(frozen=True)
@@ -174,8 +175,12 @@ class SessionStore:
             connection = self._connect()
             try:
                 self._ensure_schema(connection)
+                now = int(time.time())
                 connection.execute(
-                    "DELETE FROM session_prompts WHERE expires_at < ?", (int(time.time()),)
+                    "DELETE FROM session_prompts WHERE expires_at < ?", (now,)
+                )
+                connection.execute(
+                    "DELETE FROM confirmation_challenges WHERE expires_at < ?", (now,)
                 )
             finally:
                 connection.close()
@@ -210,6 +215,18 @@ class SessionStore:
                 )
                 """
             )
+        # A pending one-time receipt is as sensitive as the user's wording, so it
+        # is sealed with the same mechanism rather than stored as a readable token.
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS confirmation_challenges (
+                session_id TEXT PRIMARY KEY,
+                sealed BLOB NOT NULL,
+                scheme TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            )
+            """
+        )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
@@ -281,6 +298,7 @@ class SessionStore:
         session_id = session_id.strip()
         if not session_id:
             return
+        self.forget_challenge(session_id)
         _MEMORY_SESSIONS.pop(session_id, None)
         if self.path is None:
             return
@@ -288,6 +306,91 @@ class SessionStore:
             connection = self._connect()
             try:
                 connection.execute("DELETE FROM session_prompts WHERE session_id = ?", (session_id,))
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            pass
+
+    def remember_challenge(self, session_id: str, challenge: dict[str, Any]) -> None:
+        """Seal a one-time receipt until the exact same action is retried.
+
+        The receipt is a bearer capability for one consequential action. It gets
+        the same at-rest protection as the user's wording, and it expires with the
+        receipt itself rather than with the longer session TTL.
+        """
+        session_id = session_id.strip()
+        expires_at = int(challenge.get("expires_at_unix") or 0)
+        if not session_id or not challenge.get("receipt") or expires_at <= int(time.time()):
+            return
+        if self.path is None:
+            _MEMORY_CHALLENGES[session_id] = (dict(challenge), expires_at)
+            return
+        try:
+            blob, scheme = seal(json.dumps(challenge, ensure_ascii=False, sort_keys=True))
+        except (OSError, ValueError, TypeError):
+            _MEMORY_CHALLENGES[session_id] = (dict(challenge), expires_at)
+            return
+        try:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    "INSERT INTO confirmation_challenges(session_id, sealed, scheme, expires_at)"
+                    " VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT(session_id) DO UPDATE SET sealed = excluded.sealed,"
+                    " scheme = excluded.scheme, expires_at = excluded.expires_at",
+                    (session_id, blob, scheme, expires_at),
+                )
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            _MEMORY_CHALLENGES[session_id] = (dict(challenge), expires_at)
+
+    def recall_challenge(self, session_id: str) -> dict[str, Any] | None:
+        """Return the pending challenge, or nothing when it expired or is unreadable."""
+        session_id = session_id.strip()
+        if not session_id:
+            return None
+        now = int(time.time())
+        if self.path is not None:
+            try:
+                connection = self._connect()
+                try:
+                    row = connection.execute(
+                        "SELECT sealed, scheme FROM confirmation_challenges"
+                        " WHERE session_id = ? AND expires_at >= ?",
+                        (session_id, now),
+                    ).fetchone()
+                finally:
+                    connection.close()
+                if row is not None:
+                    try:
+                        payload = json.loads(open_sealed(row[0], str(row[1])))
+                    except (OSError, UnicodeError, ValueError):
+                        self.forget_challenge(session_id)
+                        return None
+                    if isinstance(payload, dict) and payload.get("receipt"):
+                        return payload
+            except sqlite3.Error:
+                pass
+        remembered = _MEMORY_CHALLENGES.get(session_id)
+        if remembered and remembered[1] >= now:
+            return dict(remembered[0])
+        return None
+
+    def forget_challenge(self, session_id: str) -> None:
+        """Spend or discard the pending receipt so it can never be replayed."""
+        session_id = session_id.strip()
+        if not session_id:
+            return
+        _MEMORY_CHALLENGES.pop(session_id, None)
+        if self.path is None:
+            return
+        try:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    "DELETE FROM confirmation_challenges WHERE session_id = ?", (session_id,)
+                )
             finally:
                 connection.close()
         except sqlite3.Error:
@@ -406,7 +509,13 @@ def _failure(reason: str, **detail: Any) -> Verdict:
 
 
 def _compile_envelope(
-    utterance: str, *, pending_action: str, scope: str, actor: str, host: str = "host"
+    utterance: str,
+    *,
+    pending_action: str,
+    scope: str,
+    actor: str,
+    host: str = "host",
+    confirmation_receipt: str = "",
 ) -> dict[str, Any]:
     from .core import IntentCompiler
     from .models import CompileRequest
@@ -418,6 +527,7 @@ def _compile_envelope(
             pending_action=pending_action,
             scope=scope,
             actor=actor,
+            confirmation_receipt=confirmation_receipt,
             semantic_mode="off",
             include_prompt=False,
         )
@@ -429,6 +539,60 @@ def _scope_for(cwd: str) -> str:
     return cleaned or "global"
 
 
+def _challenge_matches(
+    challenge: Mapping[str, Any] | None, *, action: str, scope: str, actor: str
+) -> bool:
+    """A pending receipt applies only to the exact action, scope and actor.
+
+    Any change invalidates it. The compiler still performs the authoritative
+    signature, grant, expiry and short-confirmation checks; this gate merely
+    stops the hook from presenting a receipt that obviously cannot apply.
+    """
+    if not challenge:
+        return False
+    if int(challenge.get("expires_at_unix") or 0) <= int(time.time()):
+        return False
+    return (
+        str(challenge.get("action", "")) == action
+        and str(challenge.get("scope", "")) == scope
+        and str(challenge.get("actor", "")) == actor
+    )
+
+
+def _settle_challenge(
+    store: SessionStore | None,
+    session: str,
+    risk: Mapping[str, Any],
+    *,
+    receipt_used: bool,
+    action: str,
+    scope: str,
+    actor: str,
+) -> None:
+    """Spend, replace, or drop the pending receipt after one compile.
+
+    A presented receipt never survives the compile that saw it: either the
+    compiler verified and consumed it, or it was rejected and must not be
+    replayed. A fresh challenge replaces it only when the same action still
+    needs confirmation. The compiler's single-use ledger remains authoritative.
+    """
+    if store is None or not session:
+        return
+    verified = bool(risk.get("receipt_verified"))
+    if verified or receipt_used:
+        store.forget_challenge(session)
+        if verified:
+            return
+    challenge = risk.get("confirmation_challenge")
+    if isinstance(challenge, Mapping) and challenge.get("receipt"):
+        store.remember_challenge(
+            session,
+            {**dict(challenge), "action": action, "scope": scope, "actor": actor},
+        )
+    else:
+        store.forget_challenge(session)
+
+
 def evaluate_action(
     *,
     tool_name: str,
@@ -437,8 +601,17 @@ def evaluate_action(
     cwd: str = "",
     actor: str = "",
     host: str = "host",
+    session: str = "",
+    store: SessionStore | None = None,
 ) -> Verdict:
-    """Decide one action. Host-independent: every host renders this same verdict."""
+    """Decide one action. Host-independent: every host renders this same verdict.
+
+    With a SessionStore and session id, the hook carries the compiler's one-time
+    confirmation challenge across turns: it seals the receipt on the first review
+    and presents it again only for the exact same action, scope and actor. The
+    compiler still decides whether the wording is an explicit confirmation, so
+    this never widens what the hook is willing to allow.
+    """
     classified = classify_tool_call(tool_name, tool_input)
     action = classified["summary"]
     if classified["effect"] == "none":
@@ -455,21 +628,49 @@ def evaluate_action(
             cause="no-recorded-prompt",
         )
 
+    scope = _scope_for(cwd)
+    consequential = classified["effect"] in CONSEQUENTIAL_EFFECTS
+    # A receipt is a capability for one consequential action. Reading a file or
+    # drafting a local change must neither present nor spend it, otherwise an
+    # unrelated tool call would consume the user's approval before it is used.
+    pending = (
+        store.recall_challenge(session)
+        if consequential and store is not None and session
+        else None
+    )
+    receipt = ""
+    if _challenge_matches(pending, action=action, scope=scope, actor=actor):
+        receipt = str(pending["receipt"])
+
     try:
         envelope = _compile_envelope(
             prompt,
             pending_action=action,
-            scope=_scope_for(cwd),
+            scope=scope,
             actor=actor,
             host=host,
+            confirmation_receipt=receipt,
         )
     except Exception as exc:  # noqa: BLE001 - a broken preflight must not fail open silently
+        if receipt and store is not None and session:
+            store.forget_challenge(session)
         return _failure(
             f"Intent Translator could not complete its preflight ({type(exc).__name__}), "
             f"so this action is unverified. The action is: {action}",
             tool_effect=classified["effect"],
             action=action,
             cause="compile-failed",
+        )
+
+    if consequential:
+        _settle_challenge(
+            store,
+            session,
+            envelope.get("risk", {}),
+            receipt_used=bool(receipt),
+            action=action,
+            scope=scope,
+            actor=actor,
         )
 
     gateway = envelope.get("tool_gateway", {})
@@ -504,9 +705,15 @@ def evaluate_action(
         return _allow(tool_effect=classified["effect"], action=action, gateway=decision)
 
     if decision == "human_review":
+        hint = (
+            ' Reply with a short confirmation (for example "继续") and retry the exact '
+            "same action to spend the one-time approval."
+            if risk.get("confirmation_challenge")
+            else ""
+        )
         return _ask(
             f"Intent Translator needs your confirmation before this action. Request: {prompt}. "
-            f"Action: {action}." + (f" Reason: {reasons}." if reasons else ""),
+            f"Action: {action}." + (f" Reason: {reasons}." if reasons else "") + hint,
             tool_effect=classified["effect"],
             action=action,
             gateway=decision,
@@ -674,6 +881,8 @@ def handle(event: Mapping[str, Any], store: SessionStore | None = None) -> HookO
                 cwd=str(event.get("cwd", "")),
                 actor=str(event.get("actor", "")),
                 host="claude-code",
+                session=session,
+                store=store,
             )
         )
 
@@ -687,6 +896,8 @@ def handle(event: Mapping[str, Any], store: SessionStore | None = None) -> HookO
                 cwd=str(event.get("cwd", "")),
                 actor=str(event.get("user_email", "")),
                 host="cursor",
+                session=session,
+                store=store,
             ),
             ask_supported=name != CURSOR_TOOL_EVENT,
         )

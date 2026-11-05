@@ -127,6 +127,8 @@ For publication, external transfer, destructive changes, local dependency instal
 3. The next compile MUST include that exact action in `pending_action`, the latest confirmation in `utterance`, and the receipt in `confirmation_receipt`.
 4. The host MUST NOT reuse the receipt. A changed file, branch, recipient, destination, action, grant, or scope requires a new challenge.
 
+The installed Claude Code and Cursor hooks implement steps 2-3 automatically. On the first review the hook seals the receipt alongside the session state and presents it again only when the retried tool call resolves to the exact same action, scope, and actor. A changed action, scope, or actor, a session end, an expired receipt, or a rejected confirmation discards it. Read-only and local-draft tool calls neither present nor spend a pending receipt. The compiler still requires an explicit short confirmation and enforces single use in its own ledger; the hook never turns a pending challenge into an approval by itself. Hosts calling `intent_compile` directly remain responsible for carrying `confirmation_receipt` as described above.
+
 The receipt proves that the compiler challenge flow was completed. It does not authenticate a human identity; the host remains responsible for the integrity of the user channel. A host that serves more than one person SHOULD pass `actor` so that the receipt is bound to whoever approved it and cannot be spent by anyone else. When `actor` is supplied at challenge time it MUST be supplied again at confirmation time, or verification fails with `actor mismatch`.
 
 External semantic interpretation uses `risk.semantic_confirmation_challenge.receipt` and follows the same one-time flow.
