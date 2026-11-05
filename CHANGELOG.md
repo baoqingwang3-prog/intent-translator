@@ -2,6 +2,20 @@
 
 All notable changes are recorded here. The project follows semantic versioning after `1.0.0`; alpha releases may still refine interfaces with migration notes.
 
+## [Unreleased]
+
+Post-tag maintenance on the `cursor/local-compiler-gates-d0d8` branch. These changes are not part of the published `v1.0.0a9` tag.
+
+### Fixed
+
+- The `official-capability-audit` release gate failed on the `v1.0.0a9` tag: `OFFICIAL_CAPABILITY_AUDIT["checked_at"]` was `2026-07-28` and the policy requires a re-check every 45 days. The official sources were re-checked live on 2026-11-05: Claude Code hooks (`PreToolUse` / `UserPromptSubmit`, `session_id`, `cwd`, `tool_name`, `tool_input`), Claude Code Skills (`SKILL.md` frontmatter, bundled scripts), Codex Skills & Plugins (Skills plus MCP bundles and lifecycle hooks), and xAI function calling (structured tools, `tool_choice`). None supersedes the native-host-first local gate, so only `checked_at` changed; the policy and source list are untouched. `tests/test_release_metadata.py` now derives its clock from the manifest, so a future re-check cannot break the suite on the future-date rule.
+- `scripts/deployed_runtime_acceptance.py` asserted one machine's Skill catalogue snapshot (`route == "ielts-writing"`) and an exact grant list (`["install"]`). After the registry rebuild and a stricter risk gate both legitimately differ, so a healthy a9 deployment returned exit 2. The acceptance contract now asserts the invariants that matter: the action-bound receipt verifies, execution is allowed, and the deployed runtime is `active` with no restart required.
+
+### Notes
+
+- The `1.0.0a9` entry below says the tree was a "local, unreleased consolidation" and that the installed runtime remained `1.0.0a8`. Both were accurate when written and are now superseded: the tag was published, hosted CI ran on it, and the local runtime plus all three installed Skill copies were upgraded to `1.0.0a9`. `version_alignment` passes and a fresh stdio acceptance confirms `receipt_verified: true` on the deployed runtime.
+- Hosted CI on the `v1.0.0a9` tag passed all seven jobs; the Package job's only failure was the stale audit above, not a product or test failure. CodeQL passed on the associated pull request. A published tag cannot be moved to pick up the fix, so a new tag is required before a Package run on a tag ref can be green.
+
 ## [1.0.0a9] - 2026-11-05
 
 Local consolidation release. Publishing the tag does not constitute hosted CI verification.
