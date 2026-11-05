@@ -51,6 +51,16 @@ THRESHOLDS = {
 _MODEL_CACHE: dict[str, object] = {}
 
 
+class EmbeddingRouterUnavailable(RuntimeError):
+    """The optional local embedding backend could not be loaded.
+
+    The router is an advisory signal, never an authority: callers must degrade
+    to the deterministic compiler instead of failing the request. Keeping this
+    a distinct type stops unrelated router bugs from being swallowed by that
+    degradation path.
+    """
+
+
 def _load_encoder():
     if "model" in _MODEL_CACHE:
         return _MODEL_CACHE["model"]
@@ -61,7 +71,16 @@ def _load_encoder():
     for p in (deps, str(HERE.parent.parent / "pydeps")):
         if os.path.isdir(p) and p not in sys.path:
             sys.path.append(p)
-    from fastembed import TextEmbedding  # type: ignore
+    try:
+        from fastembed import TextEmbedding  # type: ignore
+    except ImportError as exc:
+        # Covers both "fastembed is not installed" and a broken transitive
+        # dependency (for example an incomplete NumPy install in a private
+        # pydeps directory). Neither is a reason to fail the host request.
+        raise EmbeddingRouterUnavailable(
+            f"optional embedding backend 'fastembed' is not importable "
+            f"(ILANG_DISTILL_DEPS={deps!r}): {exc}"
+        ) from exc
 
     model_name = os.environ.get(
         "ILANG_DISTILL_EMBED_MODEL", DEFAULT_MODEL

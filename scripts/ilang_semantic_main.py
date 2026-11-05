@@ -407,9 +407,19 @@ def _keyword_compile(utterance: str, context: str = "", pending_action: str = ""
 
 
 def _embed_route(utterance: str) -> dict:
-    from ilang_distill_router import route
+    """Optional embedding signal; an unavailable backend degrades to {}.
 
-    return route(utterance)
+    The deterministic keyword compiler stays authoritative when the local
+    model cannot load. A machine without the optional fastembed dependency
+    must still get a decision rather than an import traceback.
+    """
+    from ilang_distill_router import EmbeddingRouterUnavailable, route
+
+    try:
+        return route(utterance)
+    except EmbeddingRouterUnavailable as exc:
+        print(f"semantic-router unavailable, using deterministic path: {exc}", file=sys.stderr)
+        return {}
 
 
 def _is_meaningless(text: str) -> bool:

@@ -13,17 +13,20 @@ Local consolidation release. The tag is local only; no remote push is implied by
 - `install.ps1` no longer reports a successful install when Python is missing or profile initialization fails: `Resolve-PythonCommand` verifies the interpreter actually runs, and each init/migrate/validate step throws on a non-zero exit code.
 - Decision records now carry `receipt_state` and `routing_state`. A bare `receipt_verified: false` could not distinguish "no confirmation was required" from "a challenge was issued and never returned", which made due-diligence reads of `decisions.jsonl` misleading. The safety rule itself is unchanged: a receipt still requires an explicit confirmation of the exact pending action.
 - The README Status section no longer describes the tree as published `0.7.1a3`. It now states that `1.0.0a9` is a local, unreleased consolidation and that GitHub CI evidence belongs only to the exact published commit, so a local tag cannot be read as remotely proven.
+- The optional embedding router no longer crashes a request when its local backend cannot load. `ilang_distill_router._load_encoder()` now wraps a missing or broken `fastembed`/NumPy install in `EmbeddingRouterUnavailable`, and `ilang_semantic_main._embed_route()` degrades to `{}` with a stderr diagnostic so the deterministic keyword compiler stays authoritative. Previously `cascade_mode()` called the router without protection: a clean machine without the private `pydeps` directory raised `ModuleNotFoundError`, and this machine's incomplete NumPy raised `numpy._core._multiarray_umath`. Unrelated router errors still propagate. This aligns the scripts with the `unavailable` / `blocked` semantic status contract already used by `core.py` and `semantic.py`.
 
 ### Added
 
 - `session_crypto.py` and `tests/test_session_prompt_privacy.py`, covering cross-process recall, sealed-at-rest bytes, legacy plaintext migration, expiry purge, and forget.
 - `tests/test_discover_skills.py` cases for rebuilding from a Skill `scripts` directory and from a normal project directory.
 - `receipt_state()` / `routing_state()` classification tests.
+- `tests/test_semantic_adapter_degradation.py`, covering the typed unavailable error, kw-only degradation, and that unrelated router failures are not swallowed.
 
 ### Notes
 
 - `skill_integrity.EXPECTED_SKILL_SCRIPT_HASHES["discover_skills.py"]` was updated to match the fixed script; without it every compiler-backed test fails at the tamper check by design.
-- Full suite: 643 passed, 434 subtests passed, 1 environment-only failure in `test_discourse_v2.py`. The experimental `scripts/ilang_distill_router.py` hard-codes a private pydeps directory whose NumPy install is missing `_multiarray_umath`; no file in that import chain was changed by this release.
+- Full suite: 654 passed, 434 subtests passed, 0 failed. Two `PytestUnhandledThreadExceptionWarning` instances remain in `test_install_lifecycle.py`: the subprocess reader decodes PowerShell's GBK output as UTF-8. They are test-harness encoding warnings, not product failures, and are not silenced by this release.
+- `scripts/ilang_distill_router.py` and `scripts/ilang_semantic_main.py` still default to `~/.workbuddy-ai/binaries/node/workspace/pydeps` for the optional backend. That path is now harmless when absent or broken, but removing the machine-specific default entirely remains follow-up cleanup; `ILANG_DISTILL_DEPS` overrides it.
 - The installed MCP runtime remains 1.0.0a8. `current.json` was intentionally not repointed because no runtime was redeployed.
 
 ## [1.0.0a5] - 2026-09-01
