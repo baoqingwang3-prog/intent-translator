@@ -2,6 +2,30 @@
 
 All notable changes are recorded here. The project follows semantic versioning after `1.0.0`; alpha releases may still refine interfaces with migration notes.
 
+## [1.0.0a9] - 2026-11-05
+
+Local consolidation release. The tag is local only; no remote push is implied by it.
+
+### Fixed
+
+- Rebuilding the Skill registry from inside an installed Skill's `scripts` directory no longer appends `.codex/skills`-style roots to that directory. `default_roots()` now detects when the working directory sits inside a host-level Skill root and keeps only the authoritative host roots. The local `skill-registry.json` was regenerated: the seven bogus roots are gone and every listed Skill now points at a directory that exists.
+- Hook session prompts are no longer persisted as readable request text in SQLite. `session_crypto.seal()` uses Windows DPAPI bound to the current user account and falls back to a 0600 plaintext scheme only on POSIX. Opening a legacy `session_prompts` table with a plaintext `prompt` column drops it with `PRAGMA secure_delete=ON` rather than retaining old rows, and expired rows are purged on open. A failed seal never falls back to writing clear text.
+- `install.ps1` no longer reports a successful install when Python is missing or profile initialization fails: `Resolve-PythonCommand` verifies the interpreter actually runs, and each init/migrate/validate step throws on a non-zero exit code.
+- Decision records now carry `receipt_state` and `routing_state`. A bare `receipt_verified: false` could not distinguish "no confirmation was required" from "a challenge was issued and never returned", which made due-diligence reads of `decisions.jsonl` misleading. The safety rule itself is unchanged: a receipt still requires an explicit confirmation of the exact pending action.
+- The README Status section no longer describes the tree as published `0.7.1a3`. It now states that `1.0.0a9` is a local, unreleased consolidation and that GitHub CI evidence belongs only to the exact published commit, so a local tag cannot be read as remotely proven.
+
+### Added
+
+- `session_crypto.py` and `tests/test_session_prompt_privacy.py`, covering cross-process recall, sealed-at-rest bytes, legacy plaintext migration, expiry purge, and forget.
+- `tests/test_discover_skills.py` cases for rebuilding from a Skill `scripts` directory and from a normal project directory.
+- `receipt_state()` / `routing_state()` classification tests.
+
+### Notes
+
+- `skill_integrity.EXPECTED_SKILL_SCRIPT_HASHES["discover_skills.py"]` was updated to match the fixed script; without it every compiler-backed test fails at the tamper check by design.
+- Full suite: 643 passed, 434 subtests passed, 1 environment-only failure in `test_discourse_v2.py`. The experimental `scripts/ilang_distill_router.py` hard-codes a private pydeps directory whose NumPy install is missing `_multiarray_umath`; no file in that import chain was changed by this release.
+- The installed MCP runtime remains 1.0.0a8. `current.json` was intentionally not repointed because no runtime was redeployed.
+
 ## [1.0.0a5] - 2026-09-01
 
 Merges the `beta/p0-a1-rc4` line into the published `0.11.0a1` line. The two halves address different failure modes: RC4 decides more precisely and keeps a running action under control, while 0.11 stops the whole preflight from being skipped and makes its approvals deployable.

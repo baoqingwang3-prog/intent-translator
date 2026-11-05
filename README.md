@@ -100,7 +100,7 @@ Open `http://127.0.0.1:8765`. The Studio requires no API key and shows the curre
 
 ## Status
 
-P1 Alpha, version `0.7.1a3`. GitHub-hosted evidence applies only to the exact commit that passed Windows, macOS, Linux, package, browser, and CodeQL jobs; it is never inherited from an older release. The documented 3-5 person stranger-user trial remains incomplete. The Skill utilities are dependency-free Python. An optional local MCP server uses the official Python MCP SDK and exposes the compiler as explicit host tools. Agent behavior still depends on the host model, installed Skills, and the quality of evaluation cases.
+P1 Alpha. The checked-out tree is a local, unreleased `1.0.0a9` consolidation; its tag is local only and carries no remote or CI evidence. GitHub-hosted evidence applies only to the exact published commit that passed Windows, macOS, Linux, package, browser, and CodeQL jobs; it is never inherited from an older release or from a local tag. The documented 3-5 person stranger-user trial remains incomplete. The Skill utilities are dependency-free Python. An optional local MCP server uses the official Python MCP SDK and exposes the compiler as explicit host tools. Agent behavior still depends on the host model, installed Skills, and the quality of evaluation cases.
 
 ## Compatibility
 

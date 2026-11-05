@@ -90,6 +90,44 @@ class DiscoverSkillsTests(unittest.TestCase):
             self.assertIn((base / "home" / ".gemini" / "skills").resolve(), roots)
             self.assertIn((base / "home" / ".copilot" / "skills").resolve(), roots)
 
+    def test_rebuilding_from_a_skill_scripts_dir_does_not_emit_nested_roots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            skill_root = base / "codex" / "skills"
+            scripts = skill_root / "intent-translator" / "scripts"
+            scripts.mkdir(parents=True)
+            roots = default_roots(
+                cwd=scripts,
+                home=base / "home",
+                env={
+                    "CODEX_HOME": str(base / "codex"),
+                    "CLAUDE_CONFIG_DIR": str(base / "claude"),
+                },
+            )
+            resolved_scripts = scripts.resolve()
+            self.assertIn(skill_root.resolve(), roots)
+            self.assertFalse(
+                any(root == resolved_scripts or resolved_scripts in root.parents for root in roots),
+                msg=f"nested project roots leaked: {roots}",
+            )
+            self.assertEqual(len(roots), len(set(roots)))
+
+    def test_project_roots_are_kept_for_a_real_project_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            project = base / "project"
+            project.mkdir()
+            roots = default_roots(
+                cwd=project,
+                home=base / "home",
+                env={
+                    "CODEX_HOME": str(base / "codex"),
+                    "CLAUDE_CONFIG_DIR": str(base / "claude"),
+                },
+            )
+            self.assertIn((project / ".codex" / "skills").resolve(), roots)
+            self.assertIn((project / ".agents" / "skills").resolve(), roots)
+
 
 if __name__ == "__main__":
     unittest.main()

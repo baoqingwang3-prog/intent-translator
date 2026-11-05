@@ -105,6 +105,47 @@ def _rotate(path: Path) -> None:
         pass
 
 
+_INVALID_RECEIPT_REASONS = frozenset({
+    "malformed receipt",
+    "expired receipt",
+    "receipt already consumed",
+    "receipt requires an explicit confirmation of the exact pending action",
+    "semantic egress receipt requires explicit confirmation of the exact pending input",
+})
+
+
+def receipt_state(risk: Mapping[str, Any]) -> str:
+    """Name why a receipt did or did not authorize an action.
+
+    A bare `receipt_verified: false` cannot distinguish "no confirmation was
+    required" from "a challenge was issued and the host never returned it".
+    That distinction is what a due-diligence read of decisions.jsonl needs.
+    """
+    if risk.get("receipt_verified"):
+        return "verified"
+    status = risk.get("receipt_status") or {}
+    reason = str(status.get("reason") or "").strip().casefold()
+    if status.get("verified"):
+        return "presented_not_applied"
+    if reason in _INVALID_RECEIPT_REASONS:
+        return "presented_invalid"
+    if risk.get("confirmation_challenge"):
+        return "issued_pending"
+    if reason == "not required":
+        return "not_required"
+    if risk.get("confirmation_required"):
+        return "awaiting_confirmation"
+    return "not_required"
+
+
+def routing_state(routing: Mapping[str, Any]) -> str:
+    if routing.get("primary_skill"):
+        return "selected"
+    if routing.get("abstained"):
+        return "abstained"
+    return "none"
+
+
 def decision_record(
     envelope: Mapping[str, Any],
     *,
@@ -139,11 +180,13 @@ def decision_record(
         "risk_reasons": list(risk.get("reasons") or []),
         "confirmation_required": bool(risk.get("confirmation_required")),
         "receipt_verified": bool(risk.get("receipt_verified")),
+        "receipt_state": receipt_state(risk),
         "blocked": bool(risk.get("blocked")),
         "clarification_required": bool(envelope.get("clarification_required")),
         "gate_required": bool((envelope.get("interpretation_gate") or {}).get("required")),
         "primary_skill": routing.get("primary_skill"),
         "routing_abstained": bool(routing.get("abstained")),
+        "routing_state": routing_state(routing),
         "prohibition_count": len(contract.get("prohibitions") or []),
         "semantic_status": semantic.get("status"),
         "confidence": envelope.get("confidence"),
@@ -164,6 +207,12 @@ def _bump(record: Mapping[str, Any]) -> None:
         _COUNTERS["blocked"] += 1
     if record.get("receipt_verified"):
         _COUNTERS["receipt_verified"] += 1
+    state = record.get("receipt_state")
+    if state:
+        _COUNTERS[f"receipt_state.{state}"] += 1
+    routing = record.get("routing_state")
+    if routing:
+        _COUNTERS[f"routing_state.{routing}"] += 1
     if record.get("routing_abstained"):
         _COUNTERS["routing_abstained"] += 1
     operation = record.get("operation")

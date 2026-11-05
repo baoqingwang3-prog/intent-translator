@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .authorization import shared_data_dir
+from .session_crypto import open_sealed, seal
 
 
 PROMPT_EVENT = "UserPromptSubmit"
@@ -172,14 +173,9 @@ class SessionStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             connection = self._connect()
             try:
+                self._ensure_schema(connection)
                 connection.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS session_prompts (
-                        session_id TEXT PRIMARY KEY,
-                        prompt TEXT NOT NULL,
-                        expires_at INTEGER NOT NULL
-                    )
-                    """
+                    "DELETE FROM session_prompts WHERE expires_at < ?", (int(time.time()),)
                 )
             finally:
                 connection.close()
@@ -189,10 +185,39 @@ class SessionStore:
         except (OSError, sqlite3.Error):
             self.path = None
 
+    @staticmethod
+    def _ensure_schema(connection: sqlite3.Connection) -> None:
+        """Migrate away from the old plaintext `prompt` column.
+
+        Session prompts are a short-lived cache, so an old row is dropped rather
+        than retained. That removes readable request text from existing installs.
+        """
+        columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(session_prompts)").fetchall()
+        }
+        if columns and columns != {"session_id", "prompt_blob", "scheme", "expires_at"}:
+            connection.execute("DROP TABLE session_prompts")
+            columns = set()
+        if not columns:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS session_prompts (
+                    session_id TEXT PRIMARY KEY,
+                    prompt_blob BLOB NOT NULL,
+                    scheme TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )
+                """
+            )
+
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA busy_timeout=5000")
+        # Overwrite deleted pages so dropping a legacy plaintext row does not leave
+        # readable request text behind in free pages or the WAL.
+        connection.execute("PRAGMA secure_delete=ON")
         return connection
 
     def remember(self, session_id: str, prompt: str) -> None:
@@ -204,13 +229,20 @@ class SessionStore:
             _MEMORY_SESSIONS[session_id] = (prompt, expires_at)
             return
         try:
+            blob, scheme = seal(prompt)
+        except (OSError, ValueError):
+            # Never fall back to writing the request text in the clear.
+            _MEMORY_SESSIONS[session_id] = (prompt, expires_at)
+            return
+        try:
             connection = self._connect()
             try:
                 connection.execute(
-                    "INSERT INTO session_prompts(session_id, prompt, expires_at) VALUES (?, ?, ?)"
-                    " ON CONFLICT(session_id) DO UPDATE SET prompt = excluded.prompt,"
-                    " expires_at = excluded.expires_at",
-                    (session_id, prompt, expires_at),
+                    "INSERT INTO session_prompts(session_id, prompt_blob, scheme, expires_at)"
+                    " VALUES (?, ?, ?, ?)"
+                    " ON CONFLICT(session_id) DO UPDATE SET prompt_blob = excluded.prompt_blob,"
+                    " scheme = excluded.scheme, expires_at = excluded.expires_at",
+                    (session_id, blob, scheme, expires_at),
                 )
                 connection.execute(
                     "DELETE FROM session_prompts WHERE expires_at < ?", (int(time.time()),)
@@ -230,14 +262,15 @@ class SessionStore:
                 connection = self._connect()
                 try:
                     row = connection.execute(
-                        "SELECT prompt FROM session_prompts WHERE session_id = ? AND expires_at >= ?",
+                        "SELECT prompt_blob, scheme FROM session_prompts"
+                        " WHERE session_id = ? AND expires_at >= ?",
                         (session_id, now),
                     ).fetchone()
                 finally:
                     connection.close()
                 if row is not None:
-                    return str(row[0])
-            except sqlite3.Error:
+                    return open_sealed(row[0], str(row[1]))
+            except (OSError, UnicodeError, ValueError, sqlite3.Error):
                 pass
         remembered = _MEMORY_SESSIONS.get(session_id)
         if remembered and remembered[1] >= now:

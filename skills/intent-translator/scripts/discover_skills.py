@@ -111,7 +111,7 @@ def default_roots(
         else Path(env.get("XDG_CONFIG_HOME", home / ".config")) / "opencode"
     )
     configured = [Path(item) for item in env.get("INTENT_TRANSLATOR_SKILL_ROOTS", "").split(os.pathsep) if item]
-    candidates = configured + [
+    host_roots = [
         codex_home / "skills",
         claude_home / "skills",
         home / ".cursor" / "skills",
@@ -119,6 +119,8 @@ def default_roots(
         home / ".copilot" / "skills",
         opencode_home / "skills",
         home / ".agents" / "skills",
+    ]
+    project_roots = [
         cwd / ".codex" / "skills",
         cwd / ".claude" / "skills",
         cwd / ".cursor" / "skills",
@@ -127,6 +129,16 @@ def default_roots(
         cwd / ".opencode" / "skills",
         cwd / ".agents" / "skills",
     ]
+    # A Skill's own scripts directory is the working directory when the registry is
+    # rebuilt from an installed Skill. Treating that directory as a project root used
+    # to emit bogus roots such as <skill>/scripts/.codex/skills, which then stayed in
+    # skill-registry.json as missing paths. Host-level roots are authoritative there.
+    cwd_resolved = cwd.expanduser().resolve()
+    inside_host_root = any(
+        cwd_resolved == host or host in cwd_resolved.parents
+        for host in (item.expanduser().resolve() for item in host_roots)
+    )
+    candidates = configured + host_roots + ([] if inside_host_root else project_roots)
     seen: set[str] = set()
     roots: list[Path] = []
     for candidate in candidates:
