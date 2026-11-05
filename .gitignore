@@ -14,3 +14,5 @@ build/
 Thumbs.db
 .idea/
 .vscode/
+.codex/
+scripts/*.log

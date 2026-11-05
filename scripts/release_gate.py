@@ -18,8 +18,15 @@ from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# Re-checked 2026-11-05 against the live official pages listed below. Claude
+# Code still documents PreToolUse/UserPromptSubmit hooks with session_id, cwd,
+# tool_name and tool_input, and Skills with SKILL.md frontmatter plus bundled
+# scripts. Codex still documents skills and plugins (including MCP bundles and
+# lifecycle hooks). xAI still documents structured function calling with
+# tool_choice. None supersedes the native-host-first, local-workflow gate, so
+# the policy below is unchanged; only the audit date is refreshed.
 OFFICIAL_CAPABILITY_AUDIT = {
-    "checked_at": "2026-07-28",
+    "checked_at": "2026-11-05",
     "refresh_after_days": 45,
     "preserve_local_workflows": True,
     "native_host_first": True,

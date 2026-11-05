@@ -19,6 +19,22 @@ function Assert-DirectChildPath {
     }
 }
 
+function Resolve-PythonCommand {
+    foreach ($name in @("python", "python3")) {
+        $candidate = Get-Command $name -ErrorAction SilentlyContinue
+        if (-not $candidate) { continue }
+        try {
+            & $candidate.Source --version *> $null
+            if ($LASTEXITCODE -eq 0) {
+                return $candidate.Source
+            }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
 $source = Join-Path $PSScriptRoot "skills\intent-translator"
 if (-not (Test-Path -LiteralPath (Join-Path $source "SKILL.md"))) {
     throw "Skill source not found: $source"
@@ -137,8 +153,7 @@ foreach ($targetRoot in $uniqueTargets) {
 }
 
 if (-not $SkipProfile) {
-    $python = Get-Command python -ErrorAction SilentlyContinue
-    if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+    $python = Resolve-PythonCommand
     if ($python) {
         $profilePath = if ($env:INTENT_TRANSLATOR_PROFILE) {
             $env:INTENT_TRANSLATOR_PROFILE
@@ -146,11 +161,13 @@ if (-not $SkipProfile) {
             Join-Path $userHome ".intent-translator\profile.json"
         }
         if (-not (Test-Path -LiteralPath $profilePath)) {
-            & $python.Source (Join-Path $source "scripts\init_profile.py") init --profile $profilePath
+            & $python (Join-Path $source "scripts\init_profile.py") init --profile $profilePath
+            if ($LASTEXITCODE -ne 0) { throw "Local profile initialization failed" }
         } else {
-            & $python.Source (Join-Path $source "scripts\init_profile.py") migrate --profile $profilePath
+            & $python (Join-Path $source "scripts\init_profile.py") migrate --profile $profilePath
             if ($LASTEXITCODE -ne 0) { throw "Existing local profile migration failed" }
-            & $python.Source (Join-Path $source "scripts\init_profile.py") validate --profile $profilePath
+            & $python (Join-Path $source "scripts\init_profile.py") validate --profile $profilePath
+            if ($LASTEXITCODE -ne 0) { throw "Local profile validation failed" }
         }
     } else {
         Write-Warning "Python 3.10+ was not found; Skill files were installed but the local profile was not initialized."

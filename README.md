@@ -100,7 +100,7 @@ Open `http://127.0.0.1:8765`. The Studio requires no API key and shows the curre
 
 ## Status
 
-P1 Alpha, version `0.7.1a3`. GitHub-hosted evidence applies only to the exact commit that passed Windows, macOS, Linux, package, browser, and CodeQL jobs; it is never inherited from an older release. The documented 3-5 person stranger-user trial remains incomplete. The Skill utilities are dependency-free Python. An optional local MCP server uses the official Python MCP SDK and exposes the compiler as explicit host tools. Agent behavior still depends on the host model, installed Skills, and the quality of evaluation cases.
+P1 Alpha, version `1.0.0a9`. Hosted CI passed all seven CI jobs on the published `v1.0.0a9` commit (Windows, macOS, and Linux on Python 3.10 and 3.12, plus the browser smoke test), and CodeQL passed on the associated pull request. The Package job failed on that tag only because the 45-day official-capability audit had expired; the audit was re-checked and the gate fixed on the maintenance branch, but a published tag cannot be moved, so a new tag is needed before a Package run on a tag ref can pass. GitHub-hosted evidence applies only to the exact commit and workflow run that produced it; it is never inherited from an older release or from a job that did not pass. The documented 3-5 person stranger-user trial remains incomplete. The Skill utilities are dependency-free Python. An optional local MCP server uses the official Python MCP SDK and exposes the compiler as explicit host tools. Agent behavior still depends on the host model, installed Skills, and the quality of evaluation cases.
 
 ## Compatibility
 
