@@ -4,6 +4,15 @@ All notable changes are recorded here. The project follows semantic versioning a
 
 ## [Unreleased]
 
+## [1.0.0a11] - 2026-12-27
+
+### P19N Preview
+
+- Check a declared matrix of numeric observations in the current MCP call, with no external model or file access.
+- Add optional project scheduling, scoped recall, single-turn review and separate feedback records. Install `.[planning]` for scheduling.
+- Keep the original request and explicit review decisions. Feedback requires independent evidence. Silence remains unobserved.
+- The preview does not establish a general accuracy or latency gain. Keep the previous environment for rollback.
+
 ## [1.0.0a10] - 2026-12-27
 
 ### P19L Preview

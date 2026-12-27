@@ -2,9 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**P19L 预览版 · `1.0.0a10`** | [试用示例、接入宿主和回退](docs/p19l.zh-CN.md) · [下载发布文件](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a10)
+**P19N 预览版 · `1.0.0a11`** | [安装和示例](P19N-使用说明.md) · [下载发布文件](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a11)
 
-保留你的原话。启用后，`intent_compile` 可以补充最多三条经你核准的项目记录，供当前 AI 核对。默认关闭，示例数据全部虚构。
+用 `intent_evidence_check` 在当前会话中核对多组指标。按需启用本地调度和结果记录。项目记忆默认关闭，示例数据全部虚构。详见[上下文与回退](docs/p19l.zh-CN.md)。
 
 **在 Agent 动手前，把自然表达转换成可见的任务合同：续接待办、保留禁止条件、选择 Skill，并显示本地编译器状态与本次预检结果。**
 

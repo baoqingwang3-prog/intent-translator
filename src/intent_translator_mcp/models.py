@@ -44,9 +44,23 @@ class ControlIdentity(BaseModel):
     lease_ttl_seconds: int = Field(default=300, ge=1, le=3600)
 
 
+class MemoryInterpretation(BaseModel):
+    """A semantic hypothesis from the host, never a permission."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    read: str = Field(min_length=1,max_length=64,description="Single historical source project or none")
+    basis: str = Field(max_length=256,description="Verbatim supporting span from the current utterance")
+    exclude: list[str] = Field(max_length=48,description="Explicitly excluded projects")
+    effect: Literal["read_only","no_write","no_send","unspecified"]
+
+
 class CompileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    memory_interpretation: MemoryInterpretation | None = Field(
+        default=None, description="Optional host reading of the requested historical source. "
+        "Choose none for exclusions, unresolved conditions, generic requests, quotes or ambiguity. "
+        "Distinguish restrictions on sending/editing from restrictions on reading."
+    )
     utterance: str = Field(min_length=1, description="The user's latest exact wording.")
     context: str = Field(
         default="",

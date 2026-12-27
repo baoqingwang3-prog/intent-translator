@@ -40,6 +40,7 @@ class McpProtocolTests(unittest.IsolatedAsyncioTestCase):
                         {tool.name for tool in listed.tools},
                         {
                             "intent_compile",
+                            "intent_evidence_check",
                             "intent_control_record",
                             "intent_control_resume",
                             "intent_onboarding_status",
@@ -62,6 +63,13 @@ class McpProtocolTests(unittest.IsolatedAsyncioTestCase):
                             "intent_student_state",
                         },
                     )
+                    checked = await session.call_tool("intent_evidence_check", {"request": {
+                        "project": "Cedar", "source": "table", "columns": "hits", "metrics": ["hits"],
+                        "reference": "A", "candidate": "B", "parallel_groups": False,
+                        "pools": {"dev": {"control": "a", "intervention": "b"}}, "rows": {"a": "2", "b": "3"},
+                    }})
+                    self.assertFalse(checked.isError)
+                    self.assertIn("+1", checked.content[0].text)
                     called = await session.call_tool(
                         "intent_compile",
                         {

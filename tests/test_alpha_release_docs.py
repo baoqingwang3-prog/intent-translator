@@ -62,7 +62,8 @@ class AlphaReleaseDocumentationTests(unittest.TestCase):
             "PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers",
             workflow,
         )
-        self.assertIn("python -m pip install build .", package_workflow)
+        self.assertIn('python -m pip install build ".[planning]"', package_workflow)
+        self.assertIn('python -m pip install ".[planning]"', workflow)
         self.assertIn("branches: [main]", package_workflow)
         self.assertIn("scripts/studio_browser_smoke.py", release_gate)
         self.assertIn("studio-browser-smoke-0.7.0a3.json", release_gate)

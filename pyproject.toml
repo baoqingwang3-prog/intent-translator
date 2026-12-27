@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "intent-translator-mcp"
-version = "1.0.0a10"
+version = "1.0.0a11"
 description = "Local-first cross-host intent preflight, evidence, and evaluation SDK"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,9 @@ dependencies = [
   "pydantic>=2.11,<3",
 ]
 
+[project.optional-dependencies]
+planning = ["ortools>=9.12,<10"]
+
 [project.urls]
 Homepage = "https://github.com/baoqingwang3-prog/intent-translator"
 Repository = "https://github.com/baoqingwang3-prog/intent-translator"
@@ -33,6 +36,9 @@ Issues = "https://github.com/baoqingwang3-prog/intent-translator/issues"
 Documentation = "https://github.com/baoqingwang3-prog/intent-translator/blob/main/README.md"
 
 [project.scripts]
+intent-outcomes = "intent_translator_mcp.longitudinal:main"
+intent-review = "intent_translator_mcp.codex_review:main"
+intent-world = "intent_translator_mcp.world:main"
 intent-translator-context = "intent_translator_mcp.personal_context:main"
 intent-translator-mcp = "intent_translator_mcp.server:main"
 intent-translator-config = "intent_translator_mcp.config:main"

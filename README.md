@@ -2,9 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**P19L Preview · `1.0.0a10`** | [Try the example, connect a host and roll back](docs/p19l.md) · [Release files](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a10)
+**P19N Preview · `1.0.0a11`** | [Setup and example](docs/p19n.md) · [Release files](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a11)
 
-Keep the original request. With explicit setup, `intent_compile` can attach up to three reviewed project records for the host to check. The feature is off by default. The example uses fictional data.
+Check numeric comparisons in the current conversation with `intent_evidence_check`. Optional local tools schedule read-only tasks and track verified outcomes. Project memory is off by default. The examples use fictional data. [Context and rollback](docs/p19l.md)
 
 **Before an Agent acts, turn conversational wording into a visible task contract: resume the pending action, preserve prohibitions, choose a Skill, and show the local compiler state and this preflight result.**
 
@@ -104,7 +104,7 @@ Open `http://127.0.0.1:8765`. The Studio requires no API key and shows the curre
 
 ## Status
 
-P19L Preview, version `1.0.0a10`. Check [Actions](https://github.com/baoqingwang3-prog/intent-translator/actions) for results on each commit. The documented independent user trial remains incomplete. Retrieval quality depends on the selected records and the host. See [architecture and limitations](docs/p19l.md).
+P19N Preview, version `1.0.0a11`. Check [Actions](https://github.com/baoqingwang3-prog/intent-translator/actions) for results on each commit. The documented independent user trial remains incomplete. Retrieval quality depends on the selected records and the host. See [architecture and limitations](docs/p19l.md).
 
 ## Compatibility
 

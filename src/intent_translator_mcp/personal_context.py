@@ -203,34 +203,36 @@ def _rank(events: list[Event], query: str) -> list[Event]:
     return [events[idx] for _, idx in sorted(scores)]
 
 
-def retrieve(path: Path, utterance: str, context: str = "", *, now: int | None = None) -> dict | None:
+def retrieve(path: Path, utterance: str, context: str = "", *, now: int | None = None,
+             bound: str | None = None, allowed_ids: frozenset[str] | None = None, hint=None) -> dict | None:
     """Return background only, with no effect on the task contract."""
     query = " ".join(utterance.split())
     if not query or len(utterance) > 2000 or SECRET.search(query):
         return None
-    if re.search(r"(?i)(?:不|勿|别|禁|无需|忽略|排除).{0,10}(?:历史|记忆|背景|旧会话|上次)|"
-                 r"(?:只看|仅看|仅按)(?:本轮|本条|原话)|"
-                 r"(?:without|ignore|no|do not use|don't use).{0,15}(?:history|memory|context)", query):
+    from .memory_scope import resolve, occurs, norm
+    if allowed_ids is not None and not allowed_ids:
         return None
     snapshot = _load(path)
-    explicit = [p for p in snapshot.projects if any(_match(utterance, a) for a in [p.name, *p.aliases])]
-    cued = [p for p in snapshot.projects if any(_match(utterance, cue) for cue in p.cues)]
-    recent = [p for p in snapshot.projects if any(_match(context[-1600:], a) for a in [p.name, *p.aliases])]
-    if explicit:
-        if len(explicit) != 1:
-            return None
-        project, basis = explicit[0], "named"
-    elif cued:
-        if len(cued) != 1 or (recent and recent != cued):
-            return None
-        project, basis = cued[0], "candidate"
-    elif len(recent) == 1 and re.fullmatch(
-        r"(?i)\s*(?:继续|接着|上次的结果|进展如何|continue|resume|what changed|status)[？?。.!！\s]*", utterance
-    ):
-        project, basis = recent[0], "conversation"
-    else:
+    # The recognizer can only inspect terms from eligible, granted events.
+    now = int(time.time()) if now is None else now
+    catalog = []
+    for p in snapshot.projects:
+        visible = [] if bound and bound != p.name else [
+            e for e in _eligible(p, now) if allowed_ids is None or e.id in allowed_ids
+        ]
+        catalog.append(p.model_copy(update={"events": visible}))
+    scope = resolve(catalog, utterance, context, bound=bound, hint=hint)
+    if scope.target is None:
         return None
-    events = _eligible(project, int(time.time()) if now is None else now)
+    project = next(p for p in snapshot.projects if p.name == scope.target)
+    basis = scope.basis
+    foreign = [name for p in snapshot.projects if p.name != project.name for name in (p.name, *p.aliases)]
+    def allowed(e):
+        if allowed_ids is not None and e.id not in allowed_ids:
+            return False
+        values = (e.topic, e.source, e.terms, *e.facts.keys(), *e.facts.values())
+        return not any(occurs(norm(str(value)), key) for value in values for key in foreign)
+    events = [e for e in next(p.events for p in catalog if p.name == project.name) if allowed(e)]
     # A requested round or version is an exact filter, never a nearest neighbour.
     def references(text: str) -> set[tuple[str, str]]:
         return {(kind, value) for kind, pattern in (
@@ -263,13 +265,17 @@ def retrieve(path: Path, utterance: str, context: str = "", *, now: int | None =
     return out
 
 
-def optional_context(utterance: str, context: str) -> dict | None:
+def optional_context(utterance: str, context: str, *, hint=None) -> dict | None:
     location = os.environ.get(STORE_ENV)
-    if not location:
+    if not location or (hint is not None and hint.read=="none"):
         return None
     try:
-        return retrieve(Path(location), utterance, context)
-    except (OSError, ValueError, sqlite3.Error, TypeError, OverflowError, RuntimeError):
+        world = os.environ.get("INTENT_TRANSLATOR_P19M_WORLD")
+        if world:
+            from .world import project_read
+            return project_read(Path(world), Path(location), utterance, context, hint=hint)
+        return retrieve(Path(location), utterance, context, hint=hint)
+    except (OSError, ValueError, sqlite3.Error, TypeError, OverflowError, RuntimeError, KeyError):
         return None
 
 
