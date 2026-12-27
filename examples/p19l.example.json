@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "name": "Cedar",
+      "aliases": [
+        "雪松示例"
+      ],
+      "cues": [
+        "镜头标定",
+        "lens calibration"
+      ],
+      "events": [
+        {
+          "id": "record-01",
+          "session": "session-one",
+          "at": 1700000000,
+          "slot": "latest",
+          "share": true,
+          "topic": "镜头标定 / Lens calibration",
+          "source": "demo-report-01",
+          "terms": "focus sharpness 对焦",
+          "facts": {
+            "accepted": 8,
+            "total": 10
+          }
+        }
+      ]
+    }
+  ]
+}

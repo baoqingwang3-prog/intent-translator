@@ -52,7 +52,7 @@ Official host overlap and the native-host-first boundary are tracked below.
 
 ## Official host capability audit
 
-Checked **2026-07-28** and enforced by a 45-day freshness gate in `scripts/release_gate.py`. Claude, Codex, and Grok already provide native prompting, persistent instructions or memory, Skills/plugins, permission controls, hooks or tool calls, and context management. Intent Translator therefore treats those surfaces as host integrations or local fallbacks, not unique inventions.
+Checked **2026-12-27** and enforced by a 45-day freshness gate in `scripts/release_gate.py`. Claude, Codex, and Grok already provide native prompting, persistent instructions or memory, Skills/plugins, permission controls, hooks or tool calls, and context management. Intent Translator therefore treats those surfaces as host integrations or local fallbacks, not unique inventions.
 
 The independent core is the portable evidence layer: a typed source-mapped contract, observable per-turn value receipts, correction-recurrence evaluation, same-model counterfactual evaluation, and planned-versus-actual invocation traces. Local memory, phrase mappings, Studio, deterministic routing, and study continuity remain available because they are useful in practice.
 
@@ -66,6 +66,6 @@ Product rules:
 
 Official sources:
 
-- Codex: [Prompting](https://learn.chatgpt.com/docs/prompting), [Personalization](https://learn.chatgpt.com/docs/personalize), [Skills and plugins](https://learn.chatgpt.com/docs/skills-and-plugins), [Permission modes](https://learn.chatgpt.com/docs/permission-modes)
+- Codex: [MCP](https://developers.openai.com/codex/mcp/), [Hooks](https://developers.openai.com/codex/hooks/), [Prompting](https://learn.chatgpt.com/docs/prompting), [Personalization](https://learn.chatgpt.com/docs/personalize), [Skills and plugins](https://learn.chatgpt.com/docs/skills-and-plugins), [Permission modes](https://learn.chatgpt.com/docs/permission-modes)
 - Claude Code: [Memory](https://code.claude.com/docs/en/memory), [Skills](https://code.claude.com/docs/en/skills), [Permissions](https://code.claude.com/docs/en/permissions), [Hooks](https://code.claude.com/docs/en/hooks-guide)
 - Grok/xAI: [Build overview](https://docs.x.ai/build/overview), [Modes](https://docs.x.ai/build/modes-and-commands), [Structured outputs](https://docs.x.ai/developers/model-capabilities/text/structured-outputs), [Function calling](https://docs.x.ai/developers/tools/function-calling), [Context compaction](https://docs.x.ai/developers/advanced-api-usage/context-compaction)

@@ -15,7 +15,10 @@ from typing import Any, Iterable
 
 
 KEY_RE = re.compile(r"^([A-Za-z0-9_-]+):(?:\s*(.*))?$")
-IGNORED_DIRECTORY_PREFIXES = (".backup", ".backups", ".archive", ".retired")
+IGNORED_DIRECTORY_PREFIXES = (".backup", ".backups", ".archive", ".retired", ".temporary")
+# Also skip dated side copies such as `intent-translator.temporary-a4-20260813T1800`:
+# a dotted marker segment inside a directory name, since valid Skill names never contain dots.
+IGNORED_DIRECTORY_MARKERS = re.compile(r"\.(?:backups?|archive|retired|temporary|tmp)(?:$|[-_.])")
 
 
 def ignored_skill_path(skill_md: Path, root: Path) -> bool:
@@ -23,10 +26,11 @@ def ignored_skill_path(skill_md: Path, root: Path) -> bool:
         relative = skill_md.relative_to(root)
     except ValueError:
         return False
-    return any(
-        part.casefold().startswith(IGNORED_DIRECTORY_PREFIXES)
-        for part in relative.parts[:-1]
-    )
+    for part in relative.parts[:-1]:
+        folded = part.casefold()
+        if folded.startswith(IGNORED_DIRECTORY_PREFIXES) or IGNORED_DIRECTORY_MARKERS.search(folded):
+            return True
+    return False
 
 
 def file_sha256(path: Path) -> str:
@@ -107,7 +111,7 @@ def default_roots(
         else Path(env.get("XDG_CONFIG_HOME", home / ".config")) / "opencode"
     )
     configured = [Path(item) for item in env.get("INTENT_TRANSLATOR_SKILL_ROOTS", "").split(os.pathsep) if item]
-    candidates = configured + [
+    host_roots = [
         codex_home / "skills",
         claude_home / "skills",
         home / ".cursor" / "skills",
@@ -115,6 +119,8 @@ def default_roots(
         home / ".copilot" / "skills",
         opencode_home / "skills",
         home / ".agents" / "skills",
+    ]
+    project_roots = [
         cwd / ".codex" / "skills",
         cwd / ".claude" / "skills",
         cwd / ".cursor" / "skills",
@@ -123,6 +129,16 @@ def default_roots(
         cwd / ".opencode" / "skills",
         cwd / ".agents" / "skills",
     ]
+    # A Skill's own scripts directory is the working directory when the registry is
+    # rebuilt from an installed Skill. Treating that directory as a project root used
+    # to emit bogus roots such as <skill>/scripts/.codex/skills, which then stayed in
+    # skill-registry.json as missing paths. Host-level roots are authoritative there.
+    cwd_resolved = cwd.expanduser().resolve()
+    inside_host_root = any(
+        cwd_resolved == host or host in cwd_resolved.parents
+        for host in (item.expanduser().resolve() for item in host_roots)
+    )
+    candidates = configured + host_roots + ([] if inside_host_root else project_roots)
     seen: set[str] = set()
     roots: list[Path] = []
     for candidate in candidates:

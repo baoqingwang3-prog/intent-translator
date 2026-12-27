@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 import os
 import sys
 import unittest
@@ -20,6 +20,12 @@ from scripts.release_gate import (  # noqa: E402
 from intent_translator_mcp import __version__  # noqa: E402
 
 
+# Keep the audit clock in one place. Refreshing OFFICIAL_CAPABILITY_AUDIT must
+# not require editing these tests, otherwise a legitimate re-check silently
+# breaks the suite on the "date in the future" rule.
+AUDIT_DATE = date.fromisoformat(OFFICIAL_CAPABILITY_AUDIT["checked_at"])
+
+
 class ReleaseMetadataTests(unittest.TestCase):
     def test_versions_match(self):
         self.assertEqual(check_versions(), [])
@@ -37,13 +43,13 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_official_capability_audit_is_current(self):
         self.assertEqual(
-            validate_official_capability_audit(as_of=date(2026, 7, 28)),
+            validate_official_capability_audit(as_of=AUDIT_DATE),
             [],
         )
 
     def test_official_capability_audit_allows_one_day_timezone_skew(self):
         self.assertEqual(
-            validate_official_capability_audit(as_of=date(2026, 7, 27)),
+            validate_official_capability_audit(as_of=AUDIT_DATE - timedelta(days=1)),
             [],
         )
 
@@ -52,7 +58,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         stale["checked_at"] = "2026-01-01"
         self.assertIn(
             "official capability audit is stale",
-            validate_official_capability_audit(stale, as_of=date(2026, 7, 28)),
+            validate_official_capability_audit(stale, as_of=AUDIT_DATE),
         )
         unofficial = deepcopy(OFFICIAL_CAPABILITY_AUDIT)
         unofficial["hosts"]["codex"] = ["https://example.com/not-official"]
@@ -60,7 +66,7 @@ class ReleaseMetadataTests(unittest.TestCase):
             any(
                 "unofficial capability source" in error
                 for error in validate_official_capability_audit(
-                    unofficial, as_of=date(2026, 7, 28)
+                    unofficial, as_of=AUDIT_DATE
                 )
             )
         )

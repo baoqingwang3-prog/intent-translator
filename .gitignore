@@ -3,6 +3,9 @@ __pycache__/
 *.db
 *.sqlite*
 .intent-translator/
+.p19l/
+*.p19l.local.json
+*.p19l.local.jsonl
 .venv/
 venv/
 work/
@@ -14,3 +17,5 @@ build/
 Thumbs.db
 .idea/
 .vscode/
+.codex/
+scripts/*.log

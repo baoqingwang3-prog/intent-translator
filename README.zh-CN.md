@@ -2,6 +2,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+**P19L 预览版 · `1.0.0a10`** | [试用示例、接入宿主和回退](docs/p19l.zh-CN.md) · [下载发布文件](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a10)
+
+保留你的原话。启用后，`intent_compile` 可以补充最多三条经你核准的项目记录，供当前 AI 核对。默认关闭，示例数据全部虚构。
+
 **在 Agent 动手前，把自然表达转换成可见的任务合同：续接待办、保留禁止条件、选择 Skill，并显示本地编译器状态与本次预检结果。**
 
 这是一个本地优先的 Agent Skill 和可选 MCP 中枢。它把“继续”“可以”“按老样子来”这类简短、依赖上下文的话，整理成更可靠的执行约定，同时保留用户的语气，并在发布、删除、外发隐私等高影响动作前检查授权。
@@ -242,7 +246,7 @@ python scripts/release_gate.py --mode quick
 python scripts/stranger_smoke.py
 ```
 
-发布门禁、陌生用户试用和高星项目对标分别见 [docs/release-gate.md](docs/release-gate.md)、[docs/alpha-trial.md](docs/alpha-trial.md) 和 [docs/github-benchmark.md](docs/github-benchmark.md)。当前是本地 Alpha 候选构建；GitHub Alpha 证据仍受真实用户试用和首次 GitHub 托管 CI 阻塞，不声称稳定版或能够理解所有用户。
+发布门禁、陌生用户试用和高星项目对标分别见 [docs/release-gate.md](docs/release-gate.md)、[docs/alpha-trial.md](docs/alpha-trial.md) 和 [docs/github-benchmark.md](docs/github-benchmark.md)。P19L 当前为预览版，独立用户试用尚未完成。每次提交的结果见 [GitHub Actions](https://github.com/baoqingwang3-prog/intent-translator/actions)。
 
 ## 现在还不能吹什么
 

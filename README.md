@@ -2,6 +2,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+**P19L Preview · `1.0.0a10`** | [Try the example, connect a host and roll back](docs/p19l.md) · [Release files](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a10)
+
+Keep the original request. With explicit setup, `intent_compile` can attach up to three reviewed project records for the host to check. The feature is off by default. The example uses fictional data.
+
 **Before an Agent acts, turn conversational wording into a visible task contract: resume the pending action, preserve prohibitions, choose a Skill, and show the local compiler state and this preflight result.**
 
 A local-first Agent Skill that turns terse, implicit, or context-dependent language into a compact execution contract. It recovers recent context, preserves personal voice, challenges consequential assumptions, uses local memory with consent, discovers installed Skills, and routes the task to the smallest capable tool set.
@@ -14,7 +18,7 @@ A value receipt reports what this preflight visibly did, such as recovered non-o
 
 The project does not claim to read minds or understand every profession by itself. It provides a general intent and routing layer; domain Skills, trusted sources, and high-stakes policies provide specialized judgment.
 
-The first Alpha is for people who frequently use Codex, Claude Code, or similar agents, keep several Skills installed, continue work with short natural-language messages, and want visible preflight signals intended to reduce misunderstanding, wrong routing, or over-broad authorization.
+This preview is for people who frequently use Codex, Claude Code, or similar agents, keep several Skills installed, continue work with short natural-language messages, and want visible preflight signals intended to reduce misunderstanding, wrong routing, or over-broad authorization.
 
 | You are... | Start here | What you get |
 |---|---|---|
@@ -100,7 +104,7 @@ Open `http://127.0.0.1:8765`. The Studio requires no API key and shows the curre
 
 ## Status
 
-P1 Alpha, version `0.7.1a3`. GitHub-hosted evidence applies only to the exact commit that passed Windows, macOS, Linux, package, browser, and CodeQL jobs; it is never inherited from an older release. The documented 3-5 person stranger-user trial remains incomplete. The Skill utilities are dependency-free Python. An optional local MCP server uses the official Python MCP SDK and exposes the compiler as explicit host tools. Agent behavior still depends on the host model, installed Skills, and the quality of evaluation cases.
+P19L Preview, version `1.0.0a10`. Check [Actions](https://github.com/baoqingwang3-prog/intent-translator/actions) for results on each commit. The documented independent user trial remains incomplete. Retrieval quality depends on the selected records and the host. See [architecture and limitations](docs/p19l.md).
 
 ## Compatibility
 

@@ -18,8 +18,11 @@ from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# Rechecked the official host documentation on 2026-12-27. Host features
+# still cover permissions, tools and context. P19L supplies optional local
+# evidence and leaves action approval to the host.
 OFFICIAL_CAPABILITY_AUDIT = {
-    "checked_at": "2026-07-28",
+    "checked_at": "2026-12-27",
     "refresh_after_days": 45,
     "preserve_local_workflows": True,
     "native_host_first": True,
@@ -29,6 +32,8 @@ OFFICIAL_CAPABILITY_AUDIT = {
             "https://learn.chatgpt.com/docs/personalize",
             "https://learn.chatgpt.com/docs/skills-and-plugins",
             "https://learn.chatgpt.com/docs/permission-modes",
+            "https://developers.openai.com/codex/mcp/",
+            "https://developers.openai.com/codex/hooks/",
         ],
         "claude": [
             "https://code.claude.com/docs/en/memory",

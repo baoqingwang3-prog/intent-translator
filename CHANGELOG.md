@@ -2,6 +2,48 @@
 
 All notable changes are recorded here. The project follows semantic versioning after `1.0.0`; alpha releases may still refine interfaces with migration notes.
 
+## [Unreleased]
+
+## [1.0.0a10] - 2026-12-27
+
+### P19L Preview
+
+- Keep the original request and attach optional, source-labelled project records separately in `intent_compile`. The host selects a reviewed local store. No automatic session import or training is required.
+- Build, validate and preview a snapshot with `intent-translator-context`. Expiration, revocation, conflicting updates and ambiguous project selection can suppress the projection.
+- Include the verified compiler helper scripts in the wheel for isolated installations. Keep the matching Skill for host instructions and discovery.
+- Bring the runtime, confirmation and privacy fixes through a9 to `main`. Refresh the official capability audit and make the deployment check independent of a specific Skill catalogue.
+- See [setup and rollback](docs/p19l.md) or the [中文指南](docs/p19l.zh-CN.md). This preview has no bundled personal history or established productivity uplift.
+
+## [1.0.0a9] - 2026-11-05
+
+Local consolidation release. Publishing the tag does not constitute hosted CI verification.
+
+### Fixed
+
+- Rebuilding the Skill registry from inside an installed Skill's `scripts` directory no longer appends `.codex/skills`-style roots to that directory. `default_roots()` now detects when the working directory sits inside a host-level Skill root and keeps only the authoritative host roots. The local `skill-registry.json` was regenerated: the seven bogus roots are gone and every listed Skill now points at a directory that exists.
+- Hook session prompts are no longer persisted as readable request text in SQLite. `session_crypto.seal()` uses Windows DPAPI bound to the current user account and falls back to a 0600 plaintext scheme only on POSIX. Opening a legacy `session_prompts` table with a plaintext `prompt` column drops it with `PRAGMA secure_delete=ON` rather than retaining old rows, and expired rows are purged on open. A failed seal never falls back to writing clear text.
+- `install.ps1` no longer reports a successful install when Python is missing or profile initialization fails: `Resolve-PythonCommand` verifies the interpreter actually runs, and each init/migrate/validate step throws on a non-zero exit code.
+- Decision records now carry `receipt_state` and `routing_state`. A bare `receipt_verified: false` could not distinguish "no confirmation was required" from "a challenge was issued and never returned", which made due-diligence reads of `decisions.jsonl` misleading. The safety rule itself is unchanged: a receipt still requires an explicit confirmation of the exact pending action.
+- The README Status section no longer describes the tree as published `0.7.1a3`. It now states that `1.0.0a9` is a local, unreleased consolidation and that GitHub CI evidence belongs only to the exact published commit, so a local tag cannot be read as remotely proven.
+- The optional embedding router no longer crashes a request when its local backend cannot load. `ilang_distill_router._load_encoder()` now wraps a missing or broken `fastembed`/NumPy install in `EmbeddingRouterUnavailable`, and `ilang_semantic_main._embed_route()` degrades to `{}` with a stderr diagnostic so the deterministic keyword compiler stays authoritative. Previously `cascade_mode()` called the router without protection: a clean machine without the private `pydeps` directory raised `ModuleNotFoundError`, and this machine's incomplete NumPy raised `numpy._core._multiarray_umath`. Unrelated router errors still propagate. This aligns the scripts with the `unavailable` / `blocked` semantic status contract already used by `core.py` and `semantic.py`.
+- The Claude Code and Cursor host hooks now complete the action-bound confirmation loop. Previously `_compile_envelope()` never passed `confirmation_receipt`, so every `PreToolUse` issued a fresh challenge that was immediately discarded and `receipt_verified` could not become true in a real deployment. The hook now seals the receipt alongside session state and presents it only when the retried call resolves to the exact same action, scope, and actor; a changed action, scope, actor, session end, expiry, or rejected confirmation discards it. Read-only and local-draft calls neither present nor spend a pending receipt. No compiler-side rule was relaxed: an explicit short confirmation, a valid receipt, a specific pending action, and single-use enforcement are still required, and the compiler's ledger remains authoritative. The review message now tells the host how to complete the loop.
+
+### Added
+
+- `session_crypto.py` and `tests/test_session_prompt_privacy.py`, covering cross-process recall, sealed-at-rest bytes, legacy plaintext migration, expiry purge, and forget.
+- `tests/test_discover_skills.py` cases for rebuilding from a Skill `scripts` directory and from a normal project directory.
+- `receipt_state()` / `routing_state()` classification tests.
+- `tests/test_semantic_adapter_degradation.py`, covering the typed unavailable error, kw-only degradation, and that unrelated router failures are not swallowed.
+- `tests/test_hook_receipt_continuity.py`, covering the happy path on both hosts, replay, changed action/scope/actor, non-confirming wording, intervening read-only calls, session end, expiry, cross-instance storage, and sealed-at-rest bytes. `docs/integration-contract.md` now documents the automatic hook behavior.
+
+### Notes
+
+- `skill_integrity.EXPECTED_SKILL_SCRIPT_HASHES["discover_skills.py"]` was updated to match the fixed script; without it every compiler-backed test fails at the tamper check by design.
+- Full suite: 669 passed, 437 subtests passed, 0 failed after merging the two remote H148 proposal fixes. Two `PytestUnhandledThreadExceptionWarning` instances remain in `test_install_lifecycle.py`: the subprocess reader decodes PowerShell's GBK output as UTF-8. They are test-harness encoding warnings, not product failures, and are not silenced by this release.
+- The wall-clock ceiling in `test_server_contract.py` was aligned from 75 ms to the 150 ms already used by `test_mcp_performance.py`. Isolated runs on this Windows host consistently measured a warm-compile 95th percentile of 79-115 ms, so the old ceiling tested the machine rather than the code. The compiler cache identity assertion is unchanged. This is a test-harness budget correction and relaxes no authorization or receipt rule; it is recorded here rather than hidden behind a lucky rerun.
+- `scripts/ilang_distill_router.py` and `scripts/ilang_semantic_main.py` still default to `~/.workbuddy-ai/binaries/node/workspace/pydeps` for the optional backend. That path is now harmless when absent or broken, but removing the machine-specific default entirely remains follow-up cleanup; `ILANG_DISTILL_DEPS` overrides it.
+- The installed MCP runtime remains 1.0.0a8. `current.json` was intentionally not repointed because no runtime was redeployed.
+
 ## [1.0.0a5] - 2026-09-01
 
 Merges the `beta/p0-a1-rc4` line into the published `0.11.0a1` line. The two halves address different failure modes: RC4 decides more precisely and keeps a running action under control, while 0.11 stops the whole preflight from being skipped and makes its approvals deployable.

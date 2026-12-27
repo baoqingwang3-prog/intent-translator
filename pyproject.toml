@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "intent-translator-mcp"
-version = "1.0.0a5"
+version = "1.0.0a10"
 description = "Local-first cross-host intent preflight, evidence, and evaluation SDK"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -33,6 +33,7 @@ Issues = "https://github.com/baoqingwang3-prog/intent-translator/issues"
 Documentation = "https://github.com/baoqingwang3-prog/intent-translator/blob/main/README.md"
 
 [project.scripts]
+intent-translator-context = "intent_translator_mcp.personal_context:main"
 intent-translator-mcp = "intent_translator_mcp.server:main"
 intent-translator-config = "intent_translator_mcp.config:main"
 intent-translator-eval = "intent_translator_mcp.ab_eval:main"
@@ -49,6 +50,7 @@ intent-translator-challenge = "intent_translator_mcp.challenge:main"
 intent-translator-feedback = "intent_translator_mcp.feedback:main"
 intent-translator-trial = "intent_translator_mcp.trial:main"
 intent-translator-same-model-eval = "intent_translator_mcp.same_model_eval:main"
+intent-translator-jev-credential = "intent_translator_mcp.credentials:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/intent_translator_mcp"]
@@ -56,3 +58,9 @@ packages = ["src/intent_translator_mcp"]
 [tool.hatch.build.targets.wheel.force-include]
 "benchmarks/intentbench-v1" = "intent_translator_mcp/benchmarks/intentbench-v1"
 "benchmarks/intentbench-v2" = "intent_translator_mcp/benchmarks/intentbench-v2"
+"skills/intent-translator/scripts/decision_receipt.py" = "intent_translator_mcp/bundled_skill/scripts/decision_receipt.py"
+"skills/intent-translator/scripts/discover_skills.py" = "intent_translator_mcp/bundled_skill/scripts/discover_skills.py"
+"skills/intent-translator/scripts/memory_store.py" = "intent_translator_mcp/bundled_skill/scripts/memory_store.py"
+"skills/intent-translator/scripts/skill_registry.py" = "intent_translator_mcp/bundled_skill/scripts/skill_registry.py"
+"skills/intent-translator/scripts/privacy_guard.py" = "intent_translator_mcp/bundled_skill/scripts/privacy_guard.py"
+"skills/intent-translator/scripts/semantic_search.py" = "intent_translator_mcp/bundled_skill/scripts/semantic_search.py"
