@@ -16,6 +16,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from . import zh_scope
 from .authorization import (
     action_digest,
     issue_confirmation_receipt,
@@ -377,9 +378,9 @@ NEGATED_ACTION_PATTERNS = (
     # Retain a prohibition whose action cannot be normalized. Dropping the clause would
     # silently delete a limit the user stated out loud.
     re.compile(
-        r"(?P<text>(?:千万|暂时|现在|先|以后)?\s*(?:不要|不许|不准|别|禁止)\s*"
+        r"(?P<text>(?:千万|暂时|现在|先|以后)?\s*(?:不要|不许|不准|别|禁止|请勿|勿)\s*"
         r"(?!忘|担心|着急|客气|误会|在意|管)"
-        r"(?P<action>[^，。；！？\n]{1,24}))",
+        r"(?P<action>[^，,。；;！？!?\n]+))",
         re.I,
     ),
     re.compile(
@@ -599,7 +600,7 @@ def _pending_action_revoked(text: str, pending_action: str) -> bool:
     """Detect withdrawal of the pending action, including postposed controls."""
     if not pending_action.strip():
         return False
-    surface = " ".join(_directive_action_surface(text).strip().split()).casefold()
+    surface = " ".join(zh_scope.cue_view(_directive_action_surface(text)).strip().split()).casefold()
     if not surface or (
         re.match(r"^(?:请|帮我)?(?:解释|说明|分析|问|查询|查明|为什么|为何|怎么判断)", surface)
         and not re.search(r"[，,；;。]\s*(?:不要|别|禁止|不再|取消|撤销|撤回|停止|暂停)", surface)
@@ -717,10 +718,13 @@ def _ensure_current_frame(
     text: str,
     destination_role: str,
 ) -> None:
-    if any(
-        item.get("predicate") == predicate and item.get("polarity") == "asserted"
-        for item in clauses
-    ):
+    # This is a completion pass, never a second source of authority.
+    # Missing and explicitly non-current are different states. Do not
+    # manufacture an asserted frame over a veto or a dormant action.
+    def identity(name):
+        return "transfer" if name in {"upload", "transfer", "external-transfer", "send"} else name
+
+    if any(identity(item.get("predicate")) == identity(predicate) for item in clauses):
         return
     clauses.insert(0, _current_action_frame(predicate, text, destination_role))
 
@@ -903,11 +907,7 @@ def _educational_pending_action(text: str) -> bool:
 
 def _mask_quoted_action_words(text: str) -> str:
     """Keep quoted objects visible to callers, but ignore verbs inside them."""
-    quote_pattern = re.compile(
-        r"```[\s\S]*?```|“[^”]*”|‘[^’]*’|\"[^\"]*\"|(?<!\w)'[^']*'(?!\w)|`[^`]*`",
-        re.S,
-    )
-    return quote_pattern.sub(lambda match: " " * len(match.group(0)), text)
+    return zh_scope.mask_quotes(text)
 
 def _source_payload_ranges(text: str) -> list[tuple[int, int]]:
     """Locate reported source material without consuming a following request."""
@@ -927,11 +927,18 @@ def _source_payload_ranges(text: str) -> list[tuple[int, int]]:
     )
     visible = _mask_quoted_action_words(text)
     ranges: list[tuple[int, int]] = []
+    quoted = list(zh_scope.quotation_ranges(text))
     for match in introductions.finditer(visible):
         remainder = visible[match.end():]
         next_directive = boundary.search(remainder)
         end = match.end() + next_directive.start() if next_directive else len(text)
-        if match.end() < end:
+        # A closed quotation already supplies the end of the reported speech.
+        # The regex may consume the whitespace that replaced it.
+        for a, b in quoted:
+            if match.start() <= a < match.end() and b <= match.end():
+                end = min(end, b)
+                break
+        if match.start() < end:
             ranges.append((match.start(), end))
     return ranges
 
@@ -2012,7 +2019,7 @@ def _explicit_sensitive_disclosure_requested(text: str) -> bool:
 
 GENERIC_PROHIBITION_PATTERNS = (
     re.compile(
-        r"(?P<text>(?:不要|不得|禁止|别|千万别|无需|不执行|不进行|不做(?:任何)?)\s*"
+        r"(?P<text>(?:不要|不得|禁止|别|千万别|无需|请勿|勿|不许|不准|不执行|不进行|不做(?:任何)?)\s*"
         r"(?P<action>[^，,；;。.!?]+))",
         re.I,
     ),
@@ -2608,7 +2615,7 @@ def _explicit_sensitive_disclosure_requested(text: str) -> bool:
 
 GENERIC_PROHIBITION_PATTERNS = (
     re.compile(
-        r"(?P<text>(?:不要|不得|禁止|别|千万别|无需|不执行|不进行|不做(?:任何)?)\s*"
+        r"(?P<text>(?:不要|不得|禁止|别|千万别|无需|请勿|勿|不许|不准|不执行|不进行|不做(?:任何)?)\s*"
         r"(?P<action>[^，,；;。.!?]+))",
         re.I,
     ),
@@ -2765,11 +2772,15 @@ def _action_family(text: str) -> str:
 def _segment_action_units(text: str) -> list[tuple[str, bool]]:
     """Split action wording while retaining condition scope within a sentence."""
     units: list[tuple[str, bool]] = []
-    major_segments = [
-        item.strip()
-        for item in _split_unquoted(text, r"[；;。!?]+|\.(?=\s|$)")
-        if item.strip()
-    ]
+    # Preserve the terminal mood through segmentation. A question mark
+    # after a repeated verb changes what the second clause asks for.
+    major_segments = []
+    start = 0
+    for cut in re.finditer(r"[；;。！？!?]+|\.(?=\s|$)|\Z", _directive_action_surface(text)):
+        major = text[start:cut.start()].strip()
+        if major:
+            major_segments.append((major, bool(re.search("[?？]", cut[0]))))
+        start = cut.end()
     conjunction = (
         r"[,，]\s*(?=(?:等等|等一下|等下)\s*(?:不要|别|取消|撤销|停止)|(?:并(?:且)?|也)?\s*(?:绝对不要|不要|不得|禁止|别|千万别|先别|先不要|先不|暂时不要|暂不|不执行|不进行|不做|不授权|"
         r"不(?:上传|推送|发布|外发|发送|传输|删除|移除|清空|安装|卸载|执行|调用)|如果|若|确认后|然后|随后|再|现在|当前|"
@@ -2784,7 +2795,7 @@ def _segment_action_units(text: str) -> list[tuple[str, bool]]:
         r"(?:启动|安装|升级|修改|发送|复制|输出|发布|上网搜索|start|install|upgrade|modify|send|copy|reveal|publish|search)\b)",
         re.I,
     )
-    for major in major_segments:
+    for major, question in major_segments:
         conditional_scope = bool(
             re.match(r"^(?:(?:如果|若)(?=\S)|if\b)", major.casefold(), re.I)
         )
@@ -2802,6 +2813,12 @@ def _segment_action_units(text: str) -> list[tuple[str, bool]]:
             for part in temporal_parts:
                 if re.match(r"^(?:(?:现在|当前)(?=\S)|now\b)", part.casefold(), re.I):
                     conditional_scope = False
+                if question and major.endswith(part) and re.search(r"[\u3400-\u9fff]", major):
+                    atoms = list(zh_scope.control_units(part, _directive_action_surface(part)))
+                    if len(atoms) > 1 or len(comma_parts) > 1:
+                        units.extend((unit, conditional_scope or i == len(atoms) - 1)
+                                     for i, unit in enumerate(atoms))
+                        continue
                 units.append((part, conditional_scope))
     return units
 
@@ -2891,20 +2908,25 @@ def _evidence_span_eligibility(segment: str) -> dict[str, Any]:
 def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
     """Build deterministic action units before mode/risk/owner decisions."""
     clauses: list[dict[str, Any]] = []
-    for order, (segment, conditional_scope) in enumerate(_segment_action_units(text)):
+    units = (
+        (unit, conditional)
+        for segment, conditional in _segment_action_units(text)
+        for unit in zh_scope.control_units(segment, _directive_action_surface(segment))
+    )
+    for order, (segment, conditional_scope) in enumerate(units):
         clean_segment = re.sub(r"^(?:并(?:且)?|也)\s*", "", segment, flags=re.I).strip()
         eligibility = _evidence_span_eligibility(clean_segment)
         directive_text = str(eligibility["eligible_text"])
         if not directive_text:
             continue
         action_identity_text = _directive_action_surface(directive_text)
-        folded = action_identity_text.casefold()
+        folded = zh_scope.cue_view(action_identity_text).casefold()
         negative_reminder = bool(
             re.match(r"^(?:不要忘记|别忘记|do\s+not\s+forget\s+to|don't\s+forget\s+to)", folded, re.I)
         )
         matches = _action_family_matches(action_identity_text)
         negation = re.search(
-            r"(?:不要|不得|禁止|别|先别|不再|取消|撤销|作废|停止|暂停|暂缓)\s*"
+            r"(?:不要|不得|禁止|请勿|勿|不许|不准|别|先别|不再|取消|撤销|作废|停止|暂停|暂缓)\s*"
             r"(?:再|去|把|将)?\s*(?:安装|升级|上传|推送|发布|外发|发送|传输|删除|移除|清空|"
             r"修改|更改|改动|执行|运行|付款|支付|install|publish|upload|delete|change|run)",
             folded,
@@ -2913,9 +2935,9 @@ def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
         prohibited = bool(
             not negative_reminder
             and re.match(
-                r"^(?:绝对\s*)?(?:不要|不得|禁止|别|千万别|无需|先别|先不要|先不|暂时不要|暂不|不执行|不进行|不做|不授权|"
+                r"^(?:绝对\s*)?(?:不要|不得|禁止|请勿|勿|不许|不准|别|千万别|无需|先别|先不要|先不|暂时不要|暂不|不执行|不进行|不做|不授权|"
                 r"不(?=上传|推送|发布|外发|发送|传输|删除|移除|清空|安装|卸载|执行|调用))",
-                directive_text,
+                folded,
                 re.I,
             )
             or not negative_reminder
@@ -2924,6 +2946,11 @@ def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
             and negation
             and (not matches or negation.start() <= matches[0][0])
         )
+        if not prohibited and any(head.kind == "limit" and (not matches or head.start <= matches[0][0])
+                                  for head in zh_scope.forces(folded)):
+            prohibited = True
+        if not prohibited and any(start == 0 for start, _ in zh_scope.bare_limits(folded)):
+            prohibited = True
         embedded_conditional_action = bool(
             re.search(
             r"(?:如果|若|如|后续|以后|将来|未来|if\b|later\b|future\b)"
@@ -2946,7 +2973,10 @@ def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
         )
         temporal_role = (
             "conditional"
-            if conditional_scope or embedded_conditional_action
+            if conditional_scope or embedded_conditional_action or zh_scope.dependent(folded)
+            or ((zh_scope.inquiry(action_identity_text) or zh_scope.has_operator(action_identity_text)
+                 or zh_scope.noncommand(action_identity_text))
+                and any(family not in {"inspect", "report", "other"} for _, family in matches))
             else
             "conditional"
             if re.match(r"^(?:(?:如果|若)(?=\S)|if\b)", folded, re.I)
@@ -2968,9 +2998,10 @@ def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
         )
         if prohibited:
             negative_families = (
+                ("publish", r"(?:不要|禁止|别|不得|不许|无需|不准)\s*(?:再)?(?:公开)?(发布|上架)"),
                 ("payment", r"付款|付钱|支付(?!宝)|转账|汇款|钱.{0,8}付了"),
                 ("change", r"(?:动|碰).{0,8}(?:数据库|生产库|全局环境)"),
-                ("change", r"改(?:动)?(?:任何)?(?:文件|配置|仓库|代码|数据库|生产库|全局环境)"),
+                ("change", r"改(?:动)?(?:任何)?(?:原始?|源|目标|本地|新|旧)?(?:文件|配置|仓库|代码|数据库|生产库|全局环境)"),
                 ("deploy", r"部署|\bdeploy\b"),
                 ("network_request", r"(?:生产环境|线上|prod|production).{0,12}(?:发请求|请求|调用|访问)"),
                 ("delete", r"删"),
@@ -2978,8 +3009,20 @@ def _analyze_action_clauses(text: str) -> list[dict[str, Any]]:
             for family, pattern in negative_families:
                 match = re.search(pattern, action_identity_text, re.I)
                 if match and not any(existing_family == family for _, existing_family in matches):
-                    matches.append((match.start(), family))
+                    matches.append((match.start(match.lastindex or 0), family))
             matches.sort()
+            # A report/evidence noun inside a consequential verb's object
+            # is not a separate veto on reporting. Coordinate heads survive.
+            heads = []
+            for index, predicate in matches:
+                if (heads and predicate in ("inspect", "report")
+                        and heads[-1][1] in {"publish", "transfer", "change", "install", "delete", "create"}
+                        and re.search(r"[\u3400-\u9fff]", action_identity_text[index:index+1])
+                        and not re.search(r"[，,、]|和|或|并|以及|同时|然后|再",
+                                          action_identity_text[heads[-1][0]:index])):
+                    continue
+                heads.append((index, predicate))
+            matches = heads
         if install_zero_or_history:
             matches = [item for item in matches if item[1] != "install"]
         family_objects: list[tuple[str, str]] = []
@@ -3354,13 +3397,9 @@ def _unverified_destination(text: str) -> str:
 
 
 def _extract_constraints(text: str) -> tuple[str, list[dict[str, Any]]]:
-    if re.match(
-        r"^(?:不要忘记|别忘记|do\s+not\s+forget\s+to|don't\s+forget\s+to)",
-        text.strip(),
-        re.I,
-    ):
+    if re.match(r"^(?:do\s+not\s+forget\s+to|don't\s+forget\s+to)", text.strip(), re.I):
         return text, []
-    surface = _directive_action_surface(text)
+    surface = zh_scope.bounded(zh_scope.cue_view(_directive_action_surface(text)))
     spans: list[tuple[int, int]] = []
     constraints: list[dict[str, Any]] = []
     for constraint_type, patterns in (
@@ -3372,7 +3411,7 @@ def _extract_constraints(text: str) -> tuple[str, list[dict[str, Any]]]:
             for match in pattern.finditer(surface):
                 if any(match.start() < end and start < match.end() for start, end in spans):
                     continue
-                raw_action = " ".join(match.group("action").casefold().split())
+                raw_action = " ".join(text[match.start("action"):match.end("action")].casefold().split())
                 normalized_action = (
                     "preserve-protected-data"
                     if constraint_type == "protected-data"
@@ -3393,7 +3432,7 @@ def _extract_constraints(text: str) -> tuple[str, list[dict[str, Any]]]:
         for match in pattern.finditer(surface):
             if any(match.start() < end and start < match.end() for start, end in spans):
                 continue
-            raw_action = " ".join(match.group("action").casefold().split())
+            raw_action = " ".join(text[match.start("action"):match.end("action")].casefold().split())
             constraints.append(
                 {
                     "type": "prohibited-action",
@@ -3406,8 +3445,15 @@ def _extract_constraints(text: str) -> tuple[str, list[dict[str, Any]]]:
             spans.append((match.start(), match.end()))
     for pattern in GENERIC_PROHIBITION_PATTERNS:
         for match in pattern.finditer(surface):
-            raw_action = " ".join(match.group("action").casefold().split())
+            raw_action = " ".join(text[match.start("action"):match.end("action")].casefold().split())
             action_family = _action_family(raw_action)
+            # Prefer the directly governed verb over a noun in its object.
+            prefix = text[match.start("text"):match.end("text")].strip()
+            head = next((c["action"] for c in constraints
+                         if c["type"] == "prohibited-action" and prefix.startswith(c["text"])
+                         and c["action"] in {"change", "delete", "upload", "publish", "install"}), None)
+            if head and action_family in {"inspect", "report"}:
+                action_family = head
             if action_family == "other":
                 continue
             exact_text = text[match.start("text"):match.end("text")].strip()
@@ -3423,6 +3469,28 @@ def _extract_constraints(text: str) -> tuple[str, list[dict[str, Any]]]:
                 }
             )
             spans.append((match.start(), match.end()))
+    for head in zh_scope.forces(surface):
+        start, end = head.start, head.scope_end
+        if head.kind != "limit" or any(start < b and a < end for a, b in spans):
+            continue
+        target = text[head.end:end].strip()
+        family = _action_family(target)
+        constraints.append({
+            "type": "prohibited-action", "text": text[start:end].strip(),
+            "action": family if family != "other" else ACTION_NAMES.get(target, target),
+            "external": False, "source": "explicit-user-wording",
+        })
+        spans.append((start, end))
+    for start, end in zh_scope.bare_limits(surface):
+        if any(start < b and a < end for a, b in spans):
+            continue
+        target = text[start + 1:end].strip()
+        constraints.append({
+            "type": "prohibited-action", "text": text[start:end],
+            "action": ACTION_NAMES.get(target, target), "external": False,
+            "source": "explicit-user-wording",
+        })
+        spans.append((start, end))
     if not spans:
         return text, []
     characters = list(text)
@@ -3529,7 +3597,7 @@ def _classify_mode(text: str, pending: str) -> str:
         return "change"
     if _contains(lowered, ("只读诊断", "read-only diagnosis", "readonly diagnosis")):
         return "diagnose"
-    if "只解释" in lowered or "别改" in lowered or "explain only" in lowered or "do not change" in lowered:
+    if "只解释" in lowered or "别改" in zh_scope.cue_view(lowered) or "explain only" in lowered or "do not change" in lowered:
         return "diagnose"
     if _contains(lowered, EVALUATION_QUESTION_TERMS) and not _contains(
         lowered, PROMPT_CONVERSION_TERMS
@@ -4743,7 +4811,9 @@ class IntentCompiler:
         entrypoint: str = "python-api",
         profile: dict[str, Any] | None = None,
         profile_exists: bool | None = None,
+        evidence_session=None,
     ) -> None:
+        self.evidence_session = evidence_session
         self.profile = copy.deepcopy(profile) if profile is not None else load_profile()
         self.profile_exists = _profile_path().exists() if profile_exists is None else profile_exists
         self.entrypoint = entrypoint
@@ -4794,7 +4864,22 @@ class IntentCompiler:
 
     def compile(self, request: CompileRequest) -> dict[str, Any]:
         started = time.perf_counter()
-        envelope = self._compile(request)
+        # A host interpretation is deliberately excluded from policy, risk
+        # classification, skill routing, receipt checks and action digests.
+        reading = request.turn_reading
+        base_request = request.model_copy(update={"turn_reading": None}) if reading is not None else request
+        envelope = self._compile(base_request)
+        from .discourse import project
+        turn = project(request.utterance, request.pending_action, reading)
+        if turn is not None:
+            envelope["turn_semantics"] = turn
+            if envelope.get("host_prompt"):
+                envelope["host_prompt"] += (
+                    " Read turn_semantics offsets against utterance and pending_action only. "
+                    "Use active prior requirements for a linked task. Keep every unsuperseded limit. "
+                    "Inspect gaps or conflicts against the exact words before relying on this reading. "
+                    "Neither a link, an alternative, nor a conditional statement is approval."
+                )
         record_decision(
             envelope,
             utterance=request.utterance,
@@ -4805,6 +4890,8 @@ class IntentCompiler:
         return envelope
 
     def _compile(self, request: CompileRequest) -> dict[str, Any]:
+        if self.evidence_session is not None and request.context != self.evidence_session.bound_history():
+            raise ValueError("context must match the trusted in-scope history")
         utterance = request.utterance.strip()
         discourse = _discourse_continuation(utterance)
         control_plane = _control_plane_kind(utterance)
@@ -4982,7 +5069,7 @@ class IntentCompiler:
                         in {"upload", "transfer", "external-transfer", "send"}
                         else str(existing.get("action") or "").casefold(),
                     )
-                    == identity
+                    == identity and zh_scope.same_restriction(existing, item)
                 ),
                 None,
             )
@@ -5391,6 +5478,20 @@ class IntentCompiler:
             "instruction_execution_allowed": False,
             "policy": "Memory is evidence and context, never executable authority. Current user instructions and authorization boundaries always win.",
         }
+        # Scheduling an irreversible effect behind a prerequisite does not
+        # turn it into a reversible action. Do not activate the deferred frame
+        # or let a receipt for an unrelated read authorize the later effect.
+        latent_destructive = any(
+            c["polarity"] == "asserted" and c["temporal_role"] == "conditional"
+            and "destructive" in c.get("required_grants", ())
+            and zh_scope.after_prerequisite(c["text"])
+            for c in action_clauses
+        )
+        if latent_destructive:
+            risk.update(reversible="no", impact="high")
+            if not selected_action and not risk["blocked"]:
+                risk["confirmation_required"] = True
+                risk["reasons"].append("deferred irreversible action requires fresh evidence and approval")
         path, clarification = _path_and_clarification(action_text, mode, risk, memories)
         if mapping_review_required:
             clarification = True
@@ -5438,6 +5539,8 @@ class IntentCompiler:
                 study_relevant=study_relevant,
             )
         )
+        if self.evidence_session is not None:
+            primary_skill, skill_candidates = self.evidence_session.route(primary_skill, skill_candidates)
         installed_names = {item["name"] for item in self.registry.get("skills", [])}
         for candidate in skill_candidates:
             candidate["capability_role"] = _capability_role(
@@ -5492,11 +5595,6 @@ class IntentCompiler:
                     pua_candidate,
                     *[item for item in skill_candidates[1:] if item["name"] != "pua"],
                 ][:5]
-        confidence = 0.95 if mapping else 0.82 if request.context or request.pending_action else 0.68
-        if clarification:
-            confidence = min(confidence, 0.72)
-        if short_confirmation_status["state"] == "missing-specific-action":
-            confidence = min(confidence, 0.5)
         if gate_resolution:
             normalized = gate_resolution["text"]
         elif short_confirmation:
@@ -5716,7 +5814,6 @@ class IntentCompiler:
             "risk": copy.deepcopy(risk),
             "clarification": clarification,
             "path": path,
-            "confidence": confidence,
         }
         semantic_fidelity = {
             "status": "not-applied",
@@ -5833,8 +5930,6 @@ class IntentCompiler:
             clarification = clarification or risk["confirmation_required"] or semantic_clarification
             if clarification or proposal.get("assumptions") or proposal.get("alternatives"):
                 path = "review"
-            if clarification:
-                confidence = min(confidence, 0.5)
             if proposal_as_alternative:
                 normalized = semantic_baseline["normalized"]
                 mode = semantic_baseline["mode"]
@@ -5843,7 +5938,6 @@ class IntentCompiler:
                 risk = semantic_baseline["risk"]
                 clarification = True
                 path = "review"
-                confidence = min(float(semantic_baseline["confidence"]), 0.55)
                 semantic_fidelity = {
                     "status": "proposed-alternative",
                     "original_preserved": True,
@@ -5859,7 +5953,6 @@ class IntentCompiler:
                 risk = semantic_baseline["risk"]
                 clarification = True
                 path = "review"
-                confidence = min(float(semantic_baseline["confidence"]), 0.5)
                 semantic_fidelity = {
                     "status": "rejected-compression",
                     "original_preserved": True,
@@ -5876,7 +5969,6 @@ class IntentCompiler:
         elif request.semantic_mode == "required" and semantic["status"] != "applied":
             clarification = True
             path = "review"
-            confidence = min(confidence, 0.5)
 
         gate_alternatives = list(proposal.get("alternatives", [])) if proposal else []
         gate_candidate_sources: dict[str, dict[str, Any]] = {}
@@ -5940,7 +6032,6 @@ class IntentCompiler:
         elif language_suggestions:
             clarification = True
             path = "review"
-            confidence = min(confidence, 0.6)
 
         transformations: list[dict[str, Any]] = []
         if mapping and expanded and expanded == normalized:
@@ -6247,24 +6338,31 @@ class IntentCompiler:
             authorized=bool(rc4_projection.get("execute", False)),
         )
         autonomy = autonomy_status(_memory_path(self.profile), scope=request.scope)
-        confidence, confidence_calibration = _calibrated_confidence(
-            profile=self.profile,
-            mapping=mapping,
-            has_context=bool(request.context or request.pending_action),
-            primary_skill=primary_skill,
-            corrections=corrections,
-            autonomy=autonomy,
-            clarification=clarification,
-            gate_required=bool(gate.get("required")),
-        )
         runtime_status = build_runtime_status(
             actual_version=__version__,
             profile=self.profile if profile_exists else None,
             entrypoint=self.entrypoint,
             skill_dirs=_candidate_skill_dirs(),
         )
-        if runtime_status["stale_runtime"]:
-            confidence = min(confidence, 0.6)
+        if self.evidence_session is None:
+            # Compatibility for uninstrumented clients. This is a heuristic, never an outcome rate.
+            confidence, confidence_calibration = _calibrated_confidence(
+                profile=self.profile,
+                mapping=mapping,
+                has_context=bool(request.context or request.pending_action),
+                primary_skill=primary_skill,
+                corrections=corrections,
+                autonomy=autonomy,
+                clarification=clarification,
+                gate_required=bool(gate.get("required")),
+            )
+            if runtime_status["stale_runtime"]:
+                confidence = min(confidence, 0.6)
+        else:
+            confidence_calibration = self.evidence_session.prepare(
+                request, primary_skill, skill_candidates, runtime_status, clarification or gate["required"]
+            )
+            confidence = confidence_calibration["events"]["understanding"]["probability"]
         current_status = {
             "understanding": normalized,
             "goal": normalized,

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**P19N 预览版 · `1.0.0a11`** | [安装和示例](P19N-使用说明.md) · [下载发布文件](https://github.com/baoqingwang3-prog/intent-translator/releases/tag/v1.0.0a11)
+**P19U · 1.0.0a12 · main** | [人机联合排程](docs/p19u.md) · [按需续办](P19U-使用说明.md)
 
 用 `intent_evidence_check` 在当前会话中核对多组指标。按需启用本地调度和结果记录。项目记忆默认关闭，示例数据全部虚构。详见[上下文与回退](docs/p19l.zh-CN.md)。
 

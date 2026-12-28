@@ -146,6 +146,7 @@ def compact_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
             "confidence",
             "short_confirmation_status",
             "current_status",
+            "turn_semantics",
             "completion_contract",
             "decision_receipt",
             "invocation_receipt",
@@ -156,6 +157,8 @@ def compact_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
         "short_confirmation_status"
     ].get("source") == "not-applicable":
         compact.pop("short_confirmation_status", None)
+    if "events" in envelope.get("confidence_calibration", {}):
+        compact["confidence_calibration"] = envelope["confidence_calibration"]
     value_receipt = envelope.get("value_receipt", {})
     if value_receipt:
         compact["value_receipt"] = {

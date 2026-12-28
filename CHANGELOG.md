@@ -4,6 +4,12 @@ All notable changes are recorded here. The project follows semantic versioning a
 
 ## [Unreleased]
 
+## [1.0.0a12] - 2026-12-28
+
+- Add optional human and AI scheduling in the MCP server with read-only proposals, explicit local snapshots and an isolated solver.
+- Include Chinese word boundaries and constraint scope, optional feedback review, scoped context and evidence verification from P19O through P19U.
+- Include p19t and p19u in the wheel. Research, persistence and external actions are never triggered by installation.
+
 ## [1.0.0a11] - 2026-12-27
 
 ### P19N Preview

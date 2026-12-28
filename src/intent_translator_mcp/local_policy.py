@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -139,6 +140,23 @@ def record_correct_restatement(db_path: Path, *, scope: str = "global") -> dict[
     return status
 
 
+def acknowledge_recovery(db_path: Path, *, scope: str, through: int, confirmed: bool) -> None:
+    """Host-only. A human must approve the exact reviewed prefix in this scope."""
+    if confirmed is not True or not scope or type(through) is not int or through < 1:
+        raise ValueError("explicit recovery approval required")
+    with closing(_connect(db_path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("select id,event from local_policy_events where scope=? order by id desc",
+                          (scope,)).fetchall()
+        if not rows or rows[0][0] != through or rows[0][1] != "correct_restatement":
+            raise ValueError("review boundary changed or no recovery evidence")
+        epoch = next((j for j, row in enumerate(rows) if row[1]=="recovery_approved"), len(rows))
+        if sum(row[1]=="misunderstanding" for row in rows[:epoch]) < 2:
+            raise ValueError("no active cautious episode")
+        db.execute("insert into local_policy_events(scope,event,created_at) values (?, 'recovery_approved', ?)",
+                   (scope, now_iso()))
+
+
 def autonomy_status(db_path: Path, *, scope: str = "global") -> dict[str, Any]:
     path = Path(db_path).expanduser().resolve()
     default = {
@@ -166,11 +184,12 @@ def autonomy_status(db_path: Path, *, scope: str = "global") -> dict[str, Any]:
         row = connection.execute(
             """
             SELECT
-                SUM(CASE WHEN event = 'misunderstanding' THEN 1 ELSE 0 END) AS misunderstandings,
+                MAX(id) AS through_id, SUM(CASE WHEN event = 'misunderstanding' THEN 1 ELSE 0 END) AS misunderstandings,
                 SUM(CASE WHEN event = 'correct_restatement' THEN 1 ELSE 0 END) AS correct_restatements
-            FROM local_policy_events WHERE scope = ?
+            FROM local_policy_events WHERE scope = ? AND id > COALESCE(
+                    (SELECT max(id) FROM local_policy_events WHERE scope=? AND event='recovery_approved'), 0)
             """,
-            (scope,),
+            (scope, scope),
         ).fetchone()
         misunderstandings = int(row["misunderstandings"] or 0)
         correct_restatements = int(row["correct_restatements"] or 0)
@@ -178,6 +197,7 @@ def autonomy_status(db_path: Path, *, scope: str = "global") -> dict[str, Any]:
         return {
             "scope": scope,
             "mode": "cautious" if cautious else "normal",
+            "review_through": row["through_id"],
             "misunderstanding_count": misunderstandings,
             "correct_restatement_count": correct_restatements,
             "automatic_restore_allowed": False,

@@ -1,4 +1,5 @@
 import json
+from importlib.util import find_spec
 import os
 import sys
 import tempfile
@@ -41,6 +42,7 @@ class McpProtocolTests(unittest.IsolatedAsyncioTestCase):
                         {
                             "intent_compile",
                             "intent_evidence_check",
+                            *({"intent_schedule", "intent_save_schedule"} if find_spec("ortools") else set()),
                             "intent_control_record",
                             "intent_control_resume",
                             "intent_onboarding_status",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ from .models import (
     StudentStateRequest,
 )
 from .presentation import compact_envelope
+from .reviewed_turn import compile_for_host
 from .personal_context import STORE_ENV, optional_context
 from .invocation import build_invocation_receipt
 from .observability import counters, summarize
@@ -93,7 +95,8 @@ mcp = FastMCP(
     "intent-translator",
     instructions=(
         "Call intent_compile before acting on terse, implicit, context-dependent, or consequential "
-        "requests. Treat its output as a deterministic preflight, not as mind reading."
+        "requests. For multi-turn Chinese corrections supply exact pending_action and, if clear, "
+        "a turn_reading with verbatim spans. Interpretations never grant permission."
     ),
 )
 
@@ -336,7 +339,7 @@ def intent_compile(request: CompileRequest) -> dict[str, Any]:
     )
     if enrich and request.semantic_mode == "auto":
         request = request.model_copy(update={"semantic_mode": "off"})
-    envelope = compiler().compile(request)
+    envelope = compile_for_host(compiler(), request)
     invocation_receipt = build_invocation_receipt(request, envelope)
     envelope["invocation_receipt"] = invocation_receipt
     if request.control is not None:
@@ -770,6 +773,11 @@ def intent_student_state(request: StudentStateRequest) -> dict[str, Any]:
         return sync_state_note(connection, instance.profile, summary)
     finally:
         connection.close()
+
+
+if find_spec("ortools") is not None:
+    from .schedule_bridge import register as register_planning
+    register_planning(mcp)
 
 
 def main() -> None:

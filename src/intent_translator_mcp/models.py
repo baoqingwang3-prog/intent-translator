@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
+from .discourse import Reading
+
 
 class InterpretationOption(BaseModel):
     id: str = Field(min_length=1, max_length=64)
@@ -56,6 +58,10 @@ class MemoryInterpretation(BaseModel):
 class CompileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    turn_reading: Reading | None = Field(
+        default=None, description="Optional native reading for complex Chinese requests. "
+        "Link current clauses to exact active pending_action text. No memory, approvals or execution."
+    )
     memory_interpretation: MemoryInterpretation | None = Field(
         default=None, description="Optional host reading of the requested historical source. "
         "Choose none for exclusions, unresolved conditions, generic requests, quotes or ambiguity. "
