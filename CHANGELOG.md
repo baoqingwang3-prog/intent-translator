@@ -4,6 +4,10 @@ All notable changes are recorded here. The project follows semantic versioning a
 
 ## [Unreleased]
 
+## [1.0.0a12.post1] - 2026-12-28
+
+- Handle Python 3.10 SQLite warnings as rejected queries. Subsequent single statements can still run.
+
 ## [1.0.0a12] - 2026-12-28
 
 - Add optional human and AI scheduling in the MCP server with read-only proposals, explicit local snapshots and an isolated solver.

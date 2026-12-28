@@ -90,6 +90,11 @@ class ResearchTests(unittest.TestCase):
             self.assertIn("error",self.env.perform("query",[sql])[0])
         self.assertEqual(self.env.sql("select count(*) from t1")["rows"],[[4]])
 
+    def test_rejected_batch_item_does_not_hide_later_results(self):
+        rows = self.env.perform("query", ["select * from t1; select 2", "select count(*) from t1"])
+        self.assertIn("error", rows[0])
+        self.assertEqual(rows[1]["rows"], [[4]])
+
     def test_group_equivalence(self):
         rng=random.Random(613)
         for _ in range(10):

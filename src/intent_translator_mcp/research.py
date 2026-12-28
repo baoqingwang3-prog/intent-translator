@@ -237,7 +237,12 @@ class Laboratory:
         self.db.set_authorizer(authorize)
         self.db.set_progress_handler(progress, 1000)
         try:
-            cur = self.db.execute(statement)
+            try:
+                cur = self.db.execute(statement)
+            except sqlite3.Warning as exc:
+                # Python 3.10 raises Warning outside the sqlite3.Error hierarchy
+                # for multiple statements. Both query and probe must fail closed.
+                raise Gap(str(exc)) from exc
             if not cur.description or not reads:
                 raise Gap("query must consult project data")
             names = [x[0] for x in cur.description]

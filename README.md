@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**P19U · 1.0.0a12 · main** | [Human and AI scheduling](docs/p19u.md) · [Local evidence checks](docs/p19n.md)
+**P19U · 1.0.0a12.post1 · main** | [Human and AI scheduling](docs/p19u.md) · [Local evidence checks](docs/p19n.md)
 
 Check numeric comparisons in the current conversation with `intent_evidence_check`. Optional local tools schedule read-only tasks and track verified outcomes. Project memory is off by default. The examples use fictional data. [Context and rollback](docs/p19l.md)
 
@@ -104,7 +104,7 @@ Open `http://127.0.0.1:8765`. The Studio requires no API key and shows the curre
 
 ## Status
 
-P19U preview, version 1.0.0a12. Check [Actions](https://github.com/baoqingwang3-prog/intent-translator/actions) for results on each commit. The documented independent user trial remains incomplete. Retrieval quality depends on the selected records and the host. See [architecture and limitations](docs/p19l.md).
+P19U preview, version 1.0.0a12.post1. Check [Actions](https://github.com/baoqingwang3-prog/intent-translator/actions) for results on each commit. The documented independent user trial remains incomplete. Retrieval quality depends on the selected records and the host. See [architecture and limitations](docs/p19l.md).
 
 ## Compatibility
 
