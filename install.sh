@@ -49,6 +49,23 @@ root_for_host() {
   esac
 }
 
+if [ "$check_only" != "true" ]; then
+  checked=""
+  for managed in "$HOME/.intent-translator/mcp" "${INTENT_TRANSLATOR_HOME:-$HOME}/.intent-translator/mcp" "${INTENT_TRANSLATOR_RUNTIME:-$HOME/.intent-translator/mcp}"; do
+    [ "$checked" != "$managed" ] || continue
+    checked="$managed"
+    manifest="$managed/switch-manifest.json"
+    [ -f "$manifest" ] || continue
+    if [ -z "$destination" ] || [ "$(printf '%s' "$destination" | wc -l)" -ne 0 ]; then
+      echo "Managed Skill inventory. Use the runtime switcher." >&2
+      exit 3
+    fi
+    "${PYTHON:-python3}" -I -B "$script_dir/scripts/switch_codex_runtime.py" --manifest "$manifest" \
+      --check-destination "$destination" "$codex_home/skills" "$claude_home/skills" "$cursor_home/skills" \
+      "$gemini_home/skills" "$copilot_home/skills" "$opencode_home/skills" "$shared_home/skills"
+  done
+fi
+
 targets=""
 if [ -n "$destination" ]; then
   targets="$destination"

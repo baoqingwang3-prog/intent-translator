@@ -27,6 +27,39 @@ class InstallLifecycleTests(unittest.TestCase):
             self.fail("command unexpectedly succeeded: " + " ".join(args))
         return completed
 
+    def test_managed_skill_cannot_be_replaced_independently(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp).resolve()
+            runtime = home / ".intent-translator" / "mcp"
+            runtime.mkdir(parents=True)
+            target = home / ".codex" / "skills" / "intent-translator"
+            target.mkdir(parents=True)
+            marker = target / "VERSION"
+            marker.write_bytes(b"1.0.0a1\n")
+            (runtime / "switch-manifest.json").write_text(json.dumps({"skills": [str(target)]}), "utf8")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("INTENT_TRANSLATOR_")}
+            env.update(HOME=str(home), CODEX_HOME=str(home / ".codex"), PYTHON=sys.executable,
+                       INTENT_TRANSLATOR_RUNTIME=str(runtime), PYTHONUTF8="1")
+            if os.name == "nt":
+                shell = shutil.which("powershell") or shutil.which("pwsh")
+                if not shell:
+                    self.skipTest("PowerShell unavailable")
+                script = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1"]
+                args = ["-TargetHost", "Codex", "-Replace", "-SkipProfile"]
+                custom = ["-Destination", str(target.parent), "-Replace", "-SkipProfile"]
+                check = "-CheckOnly"
+            else:
+                script = ["sh", "install.sh"]
+                args = ["--host", "codex", "--replace", "--skip-profile"]
+                custom = ["--destination", str(target.parent), "--replace", "--skip-profile"]
+                check = "--check"
+            self.run_command([*script, *args, check], env)
+            for options in (args, custom):
+                result = self.run_command([*script, *options], env, expect_success=False)
+                self.assertIn("managed", (result.stdout + result.stderr).lower())
+                self.assertEqual(marker.read_bytes(), b"1.0.0a1\n")
+                self.assertFalse((target / "SKILL.md").exists())
+
     def test_clean_install_reinstall_rollback_and_uninstall(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp) / "home"

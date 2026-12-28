@@ -89,6 +89,8 @@ intent-translator-studio --host 127.0.0.1 --port 8765
 
 ## 安装 Skill
 
+已启用多版本托管的环境请按[版本切换与故障恢复指南](docs/codex-runtime-switch.md)操作。
+
 宿主支持程度并不等于安装器能生成配置。正式、实验、仅 Skill 和 MCP 未验证状态见 [宿主支持矩阵](docs/support-matrix.md)。
 
 先获取仓库源码，确认电脑上有 Python 3.10 或更高版本，再进入包含 `pyproject.toml` 的仓库根目录运行以下命令。

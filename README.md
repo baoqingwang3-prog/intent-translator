@@ -129,6 +129,8 @@ python skills/intent-translator/scripts/detect_environment.py
 
 ## Install
 
+For an existing managed deployment, follow the [side-by-side switch and recovery guide](docs/codex-runtime-switch.md).
+
 Clone or download this repository, ensure Python 3.10 or newer is available, then enter the directory containing `pyproject.toml` before running an installer.
 
 Windows PowerShell:

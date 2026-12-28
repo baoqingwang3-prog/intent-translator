@@ -16,6 +16,10 @@ $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 $userHome = if ($HomeDirectory) { [IO.Path]::GetFullPath($HomeDirectory) } else { [Environment]::GetFolderPath("UserProfile") }
 if (-not $RuntimeRoot) { $RuntimeRoot = Join-Path $userHome ".intent-translator\mcp" }
+if ((Test-Path -LiteralPath (Join-Path $RuntimeRoot "switch-manifest.json")) -or
+    (Test-Path -LiteralPath (Join-Path $userHome ".intent-translator\mcp\switch-manifest.json"))) {
+    throw "Managed side-by-side deployment. Use scripts/switch_codex_runtime.py with its approved manifest."
+}
 if (-not $ConfigDir) { $ConfigDir = Join-Path $userHome ".intent-translator\mcp-configs" }
 $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "VERSION") -Raw).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?(?:\.post\d+)?(?:\.dev\d+)?(?:\+[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?$') { throw "Invalid VERSION: $version" }

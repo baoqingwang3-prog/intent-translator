@@ -80,6 +80,27 @@ if ($Destination) {
 }
 
 $uniqueTargets = @($targets | Select-Object -Unique)
+$manifestPaths = @(Join-Path $userHome ".intent-translator\mcp\switch-manifest.json")
+if ($env:INTENT_TRANSLATOR_RUNTIME) {
+    $manifestPaths += Join-Path $env:INTENT_TRANSLATOR_RUNTIME "switch-manifest.json"
+}
+if (-not $CheckOnly) {
+    foreach ($manifest in $manifestPaths) {
+        if (-not (Test-Path -LiteralPath $manifest)) { continue }
+        $python = Resolve-PythonCommand
+        if (-not $python) { throw "Python required to check managed destinations" }
+        $roots = @($hostRoots.Values)
+        if ($env:CODEX_HOME) {
+            # An isolated CODEX_HOME can coexist with the default managed home.
+            $roots = @($roots | Where-Object { $_ -ne $hostRoots["Codex"] })
+            $roots += Join-Path $userHome ".codex\skills"
+        }
+        foreach ($candidate in $uniqueTargets) {
+            & $python -I -B (Join-Path $PSScriptRoot "scripts\switch_codex_runtime.py") --manifest $manifest --check-destination $candidate @roots
+            if ($LASTEXITCODE -ne 0) { throw "Cannot install over a managed Skill." }
+        }
+    }
+}
 foreach ($targetRoot in $uniqueTargets) {
     $destinationPath = Join-Path $targetRoot "intent-translator"
     $installedVersionPath = Join-Path $destinationPath "VERSION"

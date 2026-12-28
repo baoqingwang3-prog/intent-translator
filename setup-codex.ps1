@@ -27,6 +27,11 @@ $endMarker = "<!-- intent-translator:codex-rules:end -->"
 
 if (-not (Test-Path -LiteralPath $rulesPath)) { throw "Managed Codex rule template not found: $rulesPath" }
 
+$switchManifest = Join-Path $userHome ".intent-translator\mcp\switch-manifest.json"
+if ((Test-Path -LiteralPath $switchManifest) -and -not $CheckOnly) {
+    throw "Managed side-by-side deployment. Use scripts/switch_codex_runtime.py before changing the Skill."
+}
+
 if ($CheckOnly) {
     & (Join-Path $PSScriptRoot "install.ps1") -TargetHost Codex -CheckOnly
     if (Test-Path -LiteralPath $profilePath) {

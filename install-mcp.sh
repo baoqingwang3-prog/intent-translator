@@ -13,6 +13,10 @@ fi
 
 intent_home="${INTENT_TRANSLATOR_HOME:-$HOME}"
 runtime_root="${INTENT_TRANSLATOR_RUNTIME:-$intent_home/.intent-translator/mcp}"
+if [ -f "$runtime_root/switch-manifest.json" ] || [ -f "$intent_home/.intent-translator/mcp/switch-manifest.json" ]; then
+  printf '%s\n' 'Managed side-by-side deployment. Use scripts/switch_codex_runtime.py with its approved manifest.' >&2
+  exit 2
+fi
 config_dir="${INTENT_TRANSLATOR_CONFIG_DIR:-$intent_home/.intent-translator/mcp-configs}"
 python_bin="${PYTHON:-python3}"
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

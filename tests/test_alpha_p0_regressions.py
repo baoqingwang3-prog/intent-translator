@@ -75,6 +75,38 @@ class AlphaP0RegressionTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_only_stale_copies_cap_the_same_compile_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            profile = self._profile(root)
+            self._install_version_markers(root, __version__)
+            other = root / ".agents" / "skills" / "intent-translator" / "VERSION"
+            other.parent.mkdir(parents=True)
+            other.write_text(__version__, encoding="utf8")
+            state = root / "data" / "mcp" / "current.json"
+            env = self._env(root, profile)
+            env["CODEX_HOME"] = str(root / ".codex")
+            with patch.dict(os.environ, env, clear=True):
+                compiler = IntentCompiler(registry=REGISTRY, entrypoint="mcp")
+
+                def compile_case():
+                    return compiler.compile(CompileRequest(
+                        utterance="请把这段话概括为三点。", context="仅整理已提供的文字。", semantic_mode="off"
+                    ))
+
+                initial = compile_case()
+                self.assertGreater(initial["confidence"], 0.6)
+                self.assertFalse(initial["current_status"]["important_change"])
+                for file in (state, other, root / "skill" / "VERSION"):
+                    original = file.read_bytes()
+                    file.write_bytes(original.replace(__version__.encode(), b"9.9.9"))
+                    stale = compile_case()
+                    self.assertTrue(stale["runtime_status"]["stale_runtime"])
+                    self.assertLessEqual(stale["confidence"], 0.6)
+                    self.assertTrue(stale["current_status"]["important_change"])
+                    file.write_bytes(original)
+                    self.assertEqual(compile_case()["confidence"], initial["confidence"])
+
     def test_compile_exposes_active_runtime_handshake_and_receipt_version(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
